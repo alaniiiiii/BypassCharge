@@ -21,6 +21,7 @@ body{margin:0;padding:20px 16px 28px;background:var(--bg);color:var(--fg);
   font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Helvetica Neue","Noto Sans SC",sans-serif;
   overflow-x:hidden;-webkit-font-smoothing:antialiased}
 .title{font-size:32px;font-weight:700;letter-spacing:-.6px;margin:4px 4px 18px}
+.ver{font-size:11px;color:var(--dim);margin:-12px 4px 14px}
 .card{background:var(--card);border-radius:18px;padding:6px 16px;margin-bottom:12px;
   box-shadow:0 1px 2px rgba(0,0,0,.05)}
 .hero{padding:20px 16px;text-align:center}
@@ -78,6 +79,7 @@ pre{max-height:250px;overflow:auto;background:var(--bg);border-radius:10px;paddi
 </head>
 <body>
 <div class="title">旁路充电</div>
+<div class="ver" id="ver">v…</div>
 <div class="tip" id="tip"></div>
 
 <div class="card hero">
@@ -184,6 +186,19 @@ function run(cmd){
     }catch(e){res('');}
   });
 }
+var PAGE_VER='52';
+function plog(s){run('echo "'+s+' $(date +%H:%M:%S) page_v'+PAGE_VER+'" >> /sdcard/Download/panglu_probe.log');}
+run('grep "^version=" /data/adb/modules/panglu/module.prop 2>/dev/null | cut -d= -f2').then(function(t){
+  var dv=(t||'').trim();
+  var e=$('ver');
+  if(!dv){e.textContent='页面 v'+PAGE_VER+'（未读到磁盘版本）';return;}
+  if(dv!==PAGE_VER){
+    e.textContent='页面 v'+PAGE_VER+' / 磁盘 v'+dv+'：页面是旧缓存，请关闭 WebUI 重新打开';
+    e.className='ver bad';
+  }else{
+    e.textContent='v'+PAGE_VER;
+  }
+});
 var BASE_CMD='F=/sys/class/oplus_chg/battery/mmi_charging_enable; G=/sys/class/oplus_chg/usb/fast_chg_type; M=oplus; if [ ! -f $F ]; then F=/sys/class/power_supply/battery/charging_enabled; G=/sys/class/power_supply/usb/quick_charge_type; M=pd; fi; U=/sys/class/power_supply/usb; B=/sys/class/power_supply/battery; ON=$(cat $U/online 2>/dev/null); V=$(cat $U/voltage_now 2>/dev/null); I=$(cat $U/input_current_now 2>/dev/null || cat $U/current_now 2>/dev/null); CE=$(cat $F 2>/dev/null); QC=$(cat $G 2>/dev/null); RT=$(cat $U/real_type 2>/dev/null); CAP=$(cat $B/capacity 2>/dev/null); BT=$(cat $B/temp 2>/dev/null); LOW=$(getprop suto.bypass_charge_battery_low); HIGH=$(getprop suto.bypass_charge_battery_high); BYP=$(getprop suto.bypass_charge); echo online=$ON; echo v=$V; echo i=$I; echo ce=$CE; echo qc=$QC; echo mode=$M; echo rt=$RT; echo cap=$CAP; echo btemp=$BT; echo low=$LOW; echo high=$HIGH; echo bypass=$BYP';
 var CT_ZONES=[];
 function buildCmd(){
@@ -315,6 +330,7 @@ function detCollect(){
       $('detectLog').textContent=detReport;
       detStep('完成，报告已写入 '+path);
       busyHide();
+      $('btnCopy').textContent='复制报告（未验证）';
       $('btnCopy').style.display='block';
       $('btnProbe').textContent='验证开关节点（会短暂停充）';
       $('btnProbe').style.display='block';
@@ -327,6 +343,7 @@ function runProbe(){
   detRunning=true;
   probeArmed=false;
   confirmHide();
+  plog('probe_start');
   $('btnProbe').style.display='none';
   $('btnSkipProbe').style.display='none';
   var t0=Date.now();
@@ -347,29 +364,35 @@ function runProbe(){
       $('detectLog').textContent=detReport;
       detStep('节点自检完成，报告已更新');
       busyHide();
+      $('btnCopy').textContent='复制报告';
       $('btnCopy').style.display='block';
+      plog('probe_end');
       detRunning=false;
     });
   });
 }
 $('btnProbe').onclick=function(){
   if(detRunning){return;}
+  plog('click_verify');
   probeArmed=true;
   $('confirmText').textContent='会临时停充最多 3 次、每次约 3 秒，随后立即写回原值；期间请不要再操作充电线。';
   confirmShow();
 };
 $('btnProbeOk').onclick=function(){
   if(detRunning){return;}
+  plog('confirm_ok');
   runProbe();
 };
 $('btnProbeCancel').onclick=function(){
   probeArmed=false;
   confirmHide();
+  plog('confirm_cancel');
   detStep('已取消验证（报告里的 adapt_switch 为命名推断）');
 };
 $('btnSkipProbe').onclick=function(){
   probeArmed=false;
   confirmHide();
+  plog('skip');
   $('btnProbe').style.display='none';
   $('btnSkipProbe').style.display='none';
   detStep('完成（未验证开关节点，报告里的 adapt_switch 为命名推断）');
