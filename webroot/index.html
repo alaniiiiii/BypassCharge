@@ -126,6 +126,17 @@ pre{max-height:250px;overflow:auto;background:var(--bg);border-radius:10px;paddi
   <button class="btn" id="btnCopy">复制报告</button>
   <button class="btn" id="btnCancel" style="background:transparent;color:var(--dim)">关闭</button>
 </div>
+
+<div class="card">
+  <div class="cell" id="btnHome">
+    <div class="k">项目主页</div>
+    <div class="v">›</div>
+  </div>
+  <div class="cell" id="btnIssue">
+    <div class="k">反馈问题</div>
+    <div class="v">›</div>
+  </div>
+</div>
 <script>
 var $=function(id){return document.getElementById(id)};
 function run(cmd){
@@ -242,6 +253,9 @@ $('btnCopy').onclick=function(){
   try{navigator.clipboard.writeText(detReport);detStep('已复制到剪贴板');}catch(e){detStep('复制失败，请直接发文件');}
 };
 $('btnCancel').onclick=function(){detEnd();$('detectPanel').style.display='none';};
+function openUrl(u){run('am start -a android.intent.action.VIEW -d "'+u+'" >/dev/null 2>&1');}
+$('btnHome').onclick=function(){openUrl('https://github.com/alaniiiiii/BypassCharge');};
+$('btnIssue').onclick=function(){openUrl('https://github.com/alaniiiiii/BypassCharge/issues');};
 function initZones(){
   run('for z in /sys/class/thermal/thermal_zone*; do t=$(cat $z/type 2>/dev/null); case "$t" in cpu*-usr) echo "$z";; esac; done').then(function(out){
     CT_ZONES=(out||'').trim().split('\n').filter(function(s){return s.indexOf('/sys/')===0;}).slice(0,20);
