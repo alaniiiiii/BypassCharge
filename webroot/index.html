@@ -131,7 +131,7 @@ pre{max-height:250px;overflow:auto;background:var(--bg);border-radius:10px;paddi
 
 <div class="card">
   <div class="cell" style="border:none">
-    <div><div class="k">旁路检测</div><div class="sub" id="detSub">必须插着充电线才能开始</div></div>
+    <div><div class="k">旁路检测</div><div class="sub" id="detSub">必须插线；按提示拔插后自动验证节点</div></div>
     <button class="btn mini" id="btnDetect">开始</button>
   </div>
 </div>
@@ -141,8 +141,6 @@ pre{max-height:250px;overflow:auto;background:var(--bg);border-radius:10px;paddi
   <pre id="detectLog"></pre>
   <button class="btn" id="btnDetectGo" style="display:none">开始检测</button>
   <button class="btn" id="btnCopy" style="display:none">复制报告</button>
-  <button class="btn" id="btnProbe" style="display:none">验证开关节点（会短暂停充）</button>
-  <button class="btn" id="btnSkipProbe" style="display:none;background:transparent;color:var(--dim)">跳过验证，仅用只读报告</button>
   <button class="btn" id="btnCancel" style="background:transparent;color:var(--dim)">关闭</button>
 </div>
 
@@ -169,7 +167,7 @@ pre{max-height:250px;overflow:auto;background:var(--bg);border-radius:10px;paddi
 <div class="busy" id="confirm">
   <div class="busyCard">
     <div class="confirmTitle">验证开关节点？</div>
-    <div class="confirmText">会临时停充最多 3 次、每次约 3 秒，随后立即写回原值；期间请不要再操作充电线。</div>
+    <div class="confirmText">会临时停充最多 3 次、每次约 3 秒，随后立即写回原值。</div>
     <button class="btn" id="btnProbeOk" style="margin-top:16px">确认验证</button>
     <button class="btn" id="btnProbeCancel" style="background:transparent;color:var(--dim)">取消</button>
   </div>
@@ -186,7 +184,7 @@ function run(cmd){
     }catch(e){res('');}
   });
 }
-var PAGE_VER='52';
+var PAGE_VER='53';
 function plog(s){run('echo "'+s+' $(date +%H:%M:%S) page_v'+PAGE_VER+'" >> /sdcard/Download/panglu_probe.log');}
 run('grep "^version=" /data/adb/modules/panglu/module.prop 2>/dev/null | cut -d= -f2').then(function(t){
   var dv=(t||'').trim();
@@ -248,7 +246,7 @@ function tick(){
     $('sw').className='switch'+(on?' on':'');
     $('swSub').textContent='需要充满电时关闭';
     $('btnDetect').className='btn mini'+(ON===1?'':' off');
-    $('detSub').textContent=ON===1?'必须插着充电线才能开始':'未检测到充电线，必须插线后才能开始';
+    $('detSub').textContent=ON===1?'必须插线；按提示拔插后自动验证节点':'未检测到充电线，必须插线后才能开始';
     if(document.activeElement!==$('high')&&D.high!==undefined){$('high').value=D.high;}
     if(document.activeElement!==$('low')&&D.low!==undefined){$('low').value=D.low;}
   });
@@ -274,18 +272,14 @@ var detReport='';
 function detStep(t){$('detectStep').textContent=t;}
 var detRunning=false;
 var detTimer=0;
-var probeArmed=false;
 var DET_SH='sh /data/adb/modules/panglu/tools/detect.sh';
 function detReset(){
   detRunning=false;
-  probeArmed=false;
   if(detTimer){clearInterval(detTimer);detTimer=0;}
   busyHide();
   confirmHide();
   $('btnDetectGo').style.display='none';
   $('btnCopy').style.display='none';
-  $('btnProbe').style.display='none';
-  $('btnSkipProbe').style.display='none';
 }
 function busyShow(t){$('busySub').textContent=t;$('busy').className='busy show';}
 function busyHide(){$('busy').className='busy';}
@@ -328,24 +322,20 @@ function detCollect(){
     run('cat '+path).then(function(txt){
       detReport=txt||'';
       $('detectLog').textContent=detReport;
-      detStep('完成，报告已写入 '+path);
+      detStep('采集完成，报告已写入 '+path);
       busyHide();
+      detRunning=false;
       $('btnCopy').textContent='复制报告（未验证）';
       $('btnCopy').style.display='block';
-      $('btnProbe').textContent='验证开关节点（会短暂停充）';
-      $('btnProbe').style.display='block';
-      $('btnSkipProbe').style.display='block';
-      detRunning=false;
+      $('confirmText').textContent='节点清单、权限、当前值、协议已记录。是否继续验证开关节点？会临时停充最多 3 次、每次约 3 秒，随后立即写回原值，期间请不要操作充电线。';
+      confirmShow();
     });
   });
 }
-function runProbe(){
+function detVerify(){
   detRunning=true;
-  probeArmed=false;
   confirmHide();
   plog('probe_start');
-  $('btnProbe').style.display='none';
-  $('btnSkipProbe').style.display='none';
   var t0=Date.now();
   detSay('正在验证开关节点…（约需 20 秒，请勿操作充电线）');
   if(detTimer){clearInterval(detTimer);}
@@ -371,31 +361,15 @@ function runProbe(){
     });
   });
 }
-$('btnProbe').onclick=function(){
-  if(detRunning){return;}
-  plog('click_verify');
-  probeArmed=true;
-  $('confirmText').textContent='会临时停充最多 3 次、每次约 3 秒，随后立即写回原值；期间请不要再操作充电线。';
-  confirmShow();
-};
 $('btnProbeOk').onclick=function(){
   if(detRunning){return;}
   plog('confirm_ok');
-  runProbe();
+  detVerify();
 };
 $('btnProbeCancel').onclick=function(){
-  probeArmed=false;
   confirmHide();
   plog('confirm_cancel');
-  detStep('已取消验证（报告里的 adapt_switch 为命名推断）');
-};
-$('btnSkipProbe').onclick=function(){
-  probeArmed=false;
-  confirmHide();
-  plog('skip');
-  $('btnProbe').style.display='none';
-  $('btnSkipProbe').style.display='none';
-  detStep('完成（未验证开关节点，报告里的 adapt_switch 为命名推断）');
+  detStep('已跳过验证（报告里的 adapt_switch 为命名推断，仍可用）');
 };
 $('btnDetect').onclick=function(){
   if(num('online')!==1){
