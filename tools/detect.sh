@@ -120,6 +120,10 @@ emit_adapt()
 		echo "adapt_switch_verified=$verified"
 		echo "adapt_switch_off_value=$offv adapt_switch_on_value=$onv"
 		echo "adapt_switch_effect=${verdict:-untested}"
+		res=NOT_FOUND
+		if [ "$verified" = "1" ] && [ "$verdict" = "TRUE_BYPASS" ]; then res=FOUND_BYPASS; fi
+		if [ "$verified" = "1" ] && [ "$verdict" = "PARTIAL_LIMIT" ]; then res=FOUND_LIMIT; fi
+		echo "adapt_result=$res"
 		echo "adapt_volt_limit=${vlimit:-none}"
 		echo "adapt_proto_node=${protonode:-none}"
 		echo "adapt_batt_temp=$B/temp"

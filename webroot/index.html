@@ -63,6 +63,8 @@ pre{max-height:250px;overflow:auto;background:var(--bg);border-radius:10px;paddi
 .tip.show{display:block}
 .tip.warn{background:rgba(255,149,0,.12);color:var(--orange)}
 .tip.bad{background:rgba(255,59,48,.1);color:var(--red)}
+.tip.ok{background:rgba(52,199,89,.12);color:var(--green)}
+.tip.ok{background:rgba(52,199,89,.12);color:var(--green)}
 .busy{position:fixed;top:0;right:0;bottom:0;left:0;background:rgba(0,0,0,.45);display:none;
   align-items:center;justify-content:center;z-index:99;padding:24px}
 .busy.show{display:flex}
@@ -138,6 +140,7 @@ pre{max-height:250px;overflow:auto;background:var(--bg);border-radius:10px;paddi
 
 <div class="card" id="detectPanel" style="display:none">
   <div class="cell" style="border:none"><div class="k" id="detectStep">…</div></div>
+  <div class="tip" id="detResult"></div>
   <pre id="detectLog"></pre>
   <button class="btn" id="btnDetectGo" style="display:none">开始检测</button>
   <button class="btn" id="btnCopy" style="display:none">复制报告</button>
@@ -194,7 +197,7 @@ function run(cmd){
     }catch(e){res('');}
   });
 }
-var PAGE_VER='55';
+var PAGE_VER='56';
 function plog(s){run('echo "'+s+' $(date +%H:%M:%S) page_v'+PAGE_VER+'" >> /sdcard/Download/panglu_probe.log');}
 run('grep "^version=" /data/adb/modules/panglu/module.prop 2>/dev/null | cut -d= -f2').then(function(t){
   var dv=(t||'').trim();
@@ -301,11 +304,14 @@ function detReset(){
   if(detTimer){clearInterval(detTimer);detTimer=0;}
   busyHide();
   confirmHide();
+  resHide();
   $('btnDetectGo').style.display='none';
   $('btnCopy').style.display='none';
 }
 function busyShow(t){$('busySub').textContent=t;$('busy').className='busy show';}
 function busyHide(){$('busy').className='busy';}
+function resShow(msg,cls){$('detResult').textContent=msg;$('detResult').className='tip show '+(cls||'');}
+function resHide(){$('detResult').textContent='';$('detResult').className='tip';}
 function confirmShow(){$('confirm').className='busy show';}
 function confirmHide(){$('confirm').className='busy';}
 function detSay(t){busyShow(t);detStep(t);}
@@ -388,15 +394,26 @@ function detVerify(){
     run('cat '+path).then(function(txt){
       detReport=txt||'';
       $('detectLog').textContent=detReport;
-      var ok=/adapt_switch_verified=1/.test(detReport);
+      var res=(detReport.match(/adapt_result=([A-Z_]+)/)||[])[1]||'';
+      var sw=(detReport.match(/adapt_switch=(\S+)/)||[])[1]||'';
+      var eff=(detReport.match(/adapt_switch_effect=(\S+)/)||[])[1]||'';
       var skip='';
       var m=detReport.match(/TEST SKIP reason=([^\s（]+)/);
       if(m){skip=m[1];}
-      detStep(ok?'节点自检完成，报告已更新':('验证未完成'+(skip?('（'+skip+'）'):'')+'，报告仍保留'));
+      if(res==='FOUND_BYPASS'){
+        resShow('已找到旁路节点：'+sw+'（写入 0 后电池电流≈0，且可恢复）','ok');
+        detStep('验证完成：已找到可用旁路节点');
+      }else if(res==='FOUND_LIMIT'){
+        resShow('找到可停充节点（非真旁路）：'+sw+'，关断后仍有残余电流','warn');
+        detStep('验证完成：找到限制型节点，建议复核');
+      }else{
+        resShow('未找到可用的旁路节点'+(skip?('（原因：'+skip+'）'):(eff?('（结果：'+eff+'）'):''))+'，报告已保留，可复制','bad');
+        detStep('验证完成：未找到旁路节点');
+      }
       busyHide();
-      $('btnCopy').textContent=ok?'复制报告':'复制报告（验证未完成）';
+      $('btnCopy').textContent='复制报告';
       $('btnCopy').style.display='block';
-      plog('probe_end verified='+(ok?'1':'0')+(skip?(' skip='+skip):''));
+      plog('probe_end result='+(res||'none')+(skip?(' skip='+skip):''));
       detRunning=false;
     });
   });
