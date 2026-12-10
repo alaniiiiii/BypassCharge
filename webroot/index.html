@@ -246,17 +246,60 @@ var detReport='';
 function detStep(t){$('detectStep').textContent=t;}
 var detRunning=false;
 var detTimer=0;
-var detGuard=0;
+var DET_SH='sh /data/adb/modules/panglu/tools/detect.sh';
 function detReset(){
   detRunning=false;
-  clearInterval(detTimer);
-  clearTimeout(detGuard);
+  if(detTimer){clearInterval(detTimer);detTimer=0;}
   busyHide();
   $('btnDetectGo').style.display='none';
   $('btnCopy').style.display='none';
 }
 function busyShow(t){$('busySub').textContent=t;$('busy').className='busy show';}
 function busyHide(){$('busy').className='busy';}
+function detSay(t){busyShow(t);detStep(t);}
+function detProbe(){
+  return run('U=/sys/class/power_supply/usb; F=/sys/class/oplus_chg/battery/mmi_charging_enable; [ -f $F ] || F=/sys/class/power_supply/battery/charging_enabled; echo $(cat $U/online 2>/dev/null); echo $(cat $U/voltage_now 2>/dev/null); echo $(cat $F 2>/dev/null)').then(function(t){
+    var a=(t||'').trim().split('\n');
+    return {online:parseInt(a[0]),vbus:parseInt(a[1]),sw:(a[2]||'').trim()};
+  });
+}
+function detAbort(msg){
+  if(detTimer){clearInterval(detTimer);detTimer=0;}
+  detRunning=false;
+  busyHide();
+  detStep(msg);
+  $('btnDetectGo').style.display='block';
+}
+function detWait(sec,msgFn,okFn,onOk,onTimeout){
+  var end=Date.now()+sec*1000;
+  if(detTimer){clearInterval(detTimer);}
+  detTimer=setInterval(function(){
+    if(!detRunning){clearInterval(detTimer);detTimer=0;return;}
+    detProbe().then(function(s){
+      if(!detRunning){clearInterval(detTimer);detTimer=0;return;}
+      if(okFn(s)){clearInterval(detTimer);detTimer=0;onOk(s);return;}
+      var left=Math.ceil((end-Date.now())/1000);
+      if(left<=0){clearInterval(detTimer);detTimer=0;onTimeout();return;}
+      detSay(msgFn(left));
+    });
+  },500);
+}
+function detCollect(){
+  detSay('已确认拔插完成，正在对比节点并整理清单…（约 15 秒）');
+  var guard=setTimeout(function(){ if(detRunning){detAbort('采集超时：未拿到结果，请重试');} },90000);
+  run(DET_SH+' after').then(function(p){
+    clearTimeout(guard);
+    var path=((p||'').trim().split('\n').pop()||'').trim();
+    run('cat '+path).then(function(txt){
+      detReport=txt||'';
+      $('detectLog').textContent=detReport;
+      detStep('完成，报告已写入 '+path);
+      busyHide();
+      $('btnCopy').style.display='block';
+      detRunning=false;
+    });
+  });
+}
 $('btnDetect').onclick=function(){
   if(num('online')!==1){
     $('detectPanel').style.display='block';
@@ -270,7 +313,7 @@ $('btnDetect').onclick=function(){
   $('detectLog').textContent='';
   detReport='';
   detReset();
-  detStep('已检测到充电线。点「开始检测」后，请在 30 秒内拔线→再插线（只读，全程约 50 秒）');
+  detStep('已检测到充电线。点「开始检测」后按提示拔线、再插回（只读）');
   $('btnDetectGo').style.display='block';
 };
 $('btnDetectGo').onclick=function(){
@@ -278,39 +321,23 @@ $('btnDetectGo').onclick=function(){
   if(num('online')!==1){detStep('未检测到充电线：必须插上充电线后才能开始检测');return;}
   detRunning=true;
   $('btnDetectGo').style.display='none';
-  var left=30;
-  detStep('采样中：请在 30 秒内拔掉充电线，再重新插上（剩余 30 秒）');
-  busyShow('采样中：请在 30 秒内拔线→再插线（剩余 30 秒）');
-  clearInterval(detTimer);
-  detTimer=setInterval(function(){
-    left--;
-    if(left>0){
-      detStep('采样中：请在 30 秒内拔掉充电线，再重新插上（剩余 '+left+' 秒）');
-      busyShow('采样中：请在 30 秒内拔线→再插线（剩余 '+left+' 秒）');
-    }else{
-      clearInterval(detTimer);
-      detStep('采样结束，正在整理节点清单…（约 15 秒）');
-      busyShow('采样结束，正在整理节点清单…');
-    }
-  },1000);
-  clearTimeout(detGuard);
-  detGuard=setTimeout(function(){
-    if(!detRunning){return;}
-    detRunning=false;
-    busyHide();
-    detStep('检测超时：未拿到结果，请重试一次');
-  },90000);
-  run('sh /data/adb/modules/panglu/tools/detect.sh').then(function(p){
-    clearInterval(detTimer);
-    clearTimeout(detGuard);
-    var path=((p||'').trim().split('\n').pop()||'').trim();
-    run('cat '+path).then(function(txt){
-      detReport=txt||'';
-      $('detectLog').textContent=detReport;
-      detStep('完成，报告已写入 '+path);
-      busyHide();
-      $('btnCopy').style.display='block';
-      detRunning=false;
+  detSay('正在确认充电基线…');
+  run(DET_SH+' base').then(function(){
+    detProbe().then(function(s){
+      if(!detRunning){return;}
+      if(!(s.online===1)||!(s.vbus>=4000000)){
+        detAbort('基线无效：未读到稳定供电（online='+s.online+' vbus='+s.vbus+'），请插好线重试');
+        return;
+      }
+      detWait(30,function(l){return '基线有效（'+((s.vbus/1e6).toFixed(2))+'V）。请拔掉充电线（剩余 '+l+' 秒）';},
+        function(x){return x.online===0;},
+        function(){
+          detWait(30,function(l){return '已检测到拔线，请重新插上充电线（剩余 '+l+' 秒）';},
+            function(x){return x.online===1;},
+            function(){detCollect();},
+            function(){detAbort('未检测到插线，已取消（未采集节点数据）');});
+        },
+        function(){detAbort('未检测到拔线，已取消（未采集节点数据）');});
     });
   });
 };
