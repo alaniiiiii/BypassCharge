@@ -194,7 +194,7 @@ function run(cmd){
     }catch(e){res('');}
   });
 }
-var PAGE_VER='54';
+var PAGE_VER='55';
 function plog(s){run('echo "'+s+' $(date +%H:%M:%S) page_v'+PAGE_VER+'" >> /sdcard/Download/panglu_probe.log');}
 run('grep "^version=" /data/adb/modules/panglu/module.prop 2>/dev/null | cut -d= -f2').then(function(t){
   var dv=(t||'').trim();
@@ -324,12 +324,14 @@ function detAbort(msg){
 }
 function detWait(sec,msgFn,okFn,onOk,onTimeout){
   var end=Date.now()+sec*1000;
+  var streak=0;
   if(detTimer){clearInterval(detTimer);}
   detTimer=setInterval(function(){
     if(!detRunning){clearInterval(detTimer);detTimer=0;return;}
     detProbe().then(function(s){
       if(!detRunning){clearInterval(detTimer);detTimer=0;return;}
-      if(okFn(s)){clearInterval(detTimer);detTimer=0;onOk(s);return;}
+      if(okFn(s)){streak++;}else{streak=0;}
+      if(streak>=2){clearInterval(detTimer);detTimer=0;onOk(s);return;}
       var left=Math.ceil((end-Date.now())/1000);
       if(left<=0){clearInterval(detTimer);detTimer=0;onTimeout();return;}
       detSay(msgFn(left));
@@ -351,12 +353,18 @@ function detCollect(){
       $('btnCopy').textContent='复制报告（未验证）';
       $('btnCopy').style.display='block';
       $('confirmText').textContent='节点清单、权限、当前值、协议已记录。是否继续验证开关节点？会临时停充最多 3 次、每次约 3 秒，随后立即写回原值，期间请不要操作充电线。';
-      if(AUTO_VERIFY){
-        detStep('采集完成，按「自动验证」设置直接开始验证节点…');
-        detVerify();
-      }else{
-        confirmShow();
-      }
+      run('grep "^auto_verify=" /data/adb/modules/panglu/settings.conf 2>/dev/null').then(function(t){
+        var auto=((t||'').indexOf('auto_verify=Y')>=0);
+        AUTO_VERIFY=auto;
+        $('swAuto').className='switch'+(auto?' on':'');
+        plog('collect_done auto='+(auto?'Y':'N'));
+        if(auto){
+          detStep('采集完成，按「自动验证」设置开始验证节点…');
+          detVerify();
+        }else{
+          confirmShow();
+        }
+      });
     });
   });
 }
@@ -365,12 +373,12 @@ function detVerify(){
   confirmHide();
   plog('probe_start');
   var t0=Date.now();
-  detSay('正在验证开关节点…（约需 20 秒，请勿操作充电线）');
+  detSay('正在验证开关节点…（约需 35 秒，请勿操作充电线）');
   if(detTimer){clearInterval(detTimer);}
   detTimer=setInterval(function(){
     if(!detRunning){clearInterval(detTimer);detTimer=0;return;}
     var s=Math.floor((Date.now()-t0)/1000);
-    busyShow('正在验证开关节点…（已 '+s+' 秒，约需 20 秒）');
+    busyShow('正在验证开关节点…（已 '+s+' 秒，约需 35 秒）');
   },1000);
   var guard=setTimeout(function(){ if(detRunning){detAbort('节点自检超时：脚本会自动写回原值，请确认充电是否恢复正常');} },150000);
   run(DET_SH+' probe').then(function(p){
@@ -380,11 +388,15 @@ function detVerify(){
     run('cat '+path).then(function(txt){
       detReport=txt||'';
       $('detectLog').textContent=detReport;
-      detStep('节点自检完成，报告已更新');
+      var ok=/adapt_switch_verified=1/.test(detReport);
+      var skip='';
+      var m=detReport.match(/TEST SKIP reason=([^\s（]+)/);
+      if(m){skip=m[1];}
+      detStep(ok?'节点自检完成，报告已更新':('验证未完成'+(skip?('（'+skip+'）'):'')+'，报告仍保留'));
       busyHide();
-      $('btnCopy').textContent='复制报告';
+      $('btnCopy').textContent=ok?'复制报告':'复制报告（验证未完成）';
       $('btnCopy').style.display='block';
-      plog('probe_end');
+      plog('probe_end verified='+(ok?'1':'0')+(skip?(' skip='+skip):''));
       detRunning=false;
     });
   });
@@ -431,9 +443,10 @@ $('btnDetectGo').onclick=function(){
       detWait(30,function(l){return '基线有效（'+((s.vbus/1e6).toFixed(2))+'V）。请拔掉充电线（剩余 '+l+' 秒）';},
         function(x){return x.online===0;},
         function(){
+          detSay('已检测到拔线，请重新插上充电线…');
           detWait(30,function(l){return '已检测到拔线，请重新插上充电线（剩余 '+l+' 秒）';},
             function(x){return x.online===1;},
-            function(){detCollect();},
+            function(){detSay('已检测到插线，开始采集…');detCollect();},
             function(){detAbort('未检测到插线，已取消（未采集节点数据）');});
         },
         function(){detAbort('未检测到拔线，已取消（未采集节点数据）');});
