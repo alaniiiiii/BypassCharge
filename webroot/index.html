@@ -72,6 +72,8 @@ pre{max-height:250px;overflow:auto;background:var(--bg);border-radius:10px;paddi
 .busyTitle{font-size:17px;font-weight:600}
 .busySub{font-size:13px;color:var(--dim);margin-top:6px;line-height:1.5}
 .busyNote{font-size:11px;color:var(--dim);margin-top:12px}
+.confirmTitle{font-size:17px;font-weight:600}
+.confirmText{font-size:13px;color:var(--dim);margin-top:8px;line-height:1.6;text-align:left}
 </style>
 </head>
 <body>
@@ -159,6 +161,15 @@ pre{max-height:250px;overflow:auto;background:var(--bg);border-radius:10px;paddi
     <div class="busyTitle">正在检测</div>
     <div class="busySub" id="busySub">…</div>
     <div class="busyNote">只读采集，请勿关闭页面</div>
+  </div>
+</div>
+
+<div class="busy" id="confirm">
+  <div class="busyCard">
+    <div class="confirmTitle">验证开关节点？</div>
+    <div class="confirmText">会临时停充最多 3 次、每次约 3 秒，随后立即写回原值；期间请不要再操作充电线。</div>
+    <button class="btn" id="btnProbeOk" style="margin-top:16px">确认验证</button>
+    <button class="btn" id="btnProbeCancel" style="background:transparent;color:var(--dim)">取消</button>
   </div>
 </div>
 <script>
@@ -255,6 +266,7 @@ function detReset(){
   probeArmed=false;
   if(detTimer){clearInterval(detTimer);detTimer=0;}
   busyHide();
+  confirmHide();
   $('btnDetectGo').style.display='none';
   $('btnCopy').style.display='none';
   $('btnProbe').style.display='none';
@@ -262,6 +274,8 @@ function detReset(){
 }
 function busyShow(t){$('busySub').textContent=t;$('busy').className='busy show';}
 function busyHide(){$('busy').className='busy';}
+function confirmShow(){$('confirm').className='busy show';}
+function confirmHide(){$('confirm').className='busy';}
 function detSay(t){busyShow(t);detStep(t);}
 function detProbe(){
   return run('U=/sys/class/power_supply/usb; F=/sys/class/oplus_chg/battery/mmi_charging_enable; [ -f $F ] || F=/sys/class/power_supply/battery/charging_enabled; echo $(cat $U/online 2>/dev/null); echo $(cat $U/voltage_now 2>/dev/null); echo $(cat $F 2>/dev/null)').then(function(t){
@@ -312,12 +326,21 @@ function detCollect(){
 function runProbe(){
   detRunning=true;
   probeArmed=false;
+  confirmHide();
   $('btnProbe').style.display='none';
   $('btnSkipProbe').style.display='none';
-  detSay('正在验证开关节点…（每次停充约 3 秒，随后立即写回原值）');
+  var t0=Date.now();
+  detSay('正在验证开关节点…（约需 20 秒，请勿操作充电线）');
+  if(detTimer){clearInterval(detTimer);}
+  detTimer=setInterval(function(){
+    if(!detRunning){clearInterval(detTimer);detTimer=0;return;}
+    var s=Math.floor((Date.now()-t0)/1000);
+    busyShow('正在验证开关节点…（已 '+s+' 秒，约需 20 秒）');
+  },1000);
   var guard=setTimeout(function(){ if(detRunning){detAbort('节点自检超时：脚本会自动写回原值，请确认充电是否恢复正常');} },150000);
   run(DET_SH+' probe').then(function(p){
     clearTimeout(guard);
+    if(detTimer){clearInterval(detTimer);detTimer=0;}
     var path=((p||'').trim().split('\n').pop()||'').trim();
     run('cat '+path).then(function(txt){
       detReport=txt||'';
@@ -331,16 +354,22 @@ function runProbe(){
 }
 $('btnProbe').onclick=function(){
   if(detRunning){return;}
-  if(!probeArmed){
-    probeArmed=true;
-    $('btnProbe').textContent='确认：临时停充并验证（最多 3 次）';
-    detStep('再点一次确认：会临时停充最多 3 次、每次约 3 秒，随后立即写回原值');
-    return;
-  }
+  probeArmed=true;
+  $('confirmText').textContent='会临时停充最多 3 次、每次约 3 秒，随后立即写回原值；期间请不要再操作充电线。';
+  confirmShow();
+};
+$('btnProbeOk').onclick=function(){
+  if(detRunning){return;}
   runProbe();
+};
+$('btnProbeCancel').onclick=function(){
+  probeArmed=false;
+  confirmHide();
+  detStep('已取消验证（报告里的 adapt_switch 为命名推断）');
 };
 $('btnSkipProbe').onclick=function(){
   probeArmed=false;
+  confirmHide();
   $('btnProbe').style.display='none';
   $('btnSkipProbe').style.display='none';
   detStep('完成（未验证开关节点，报告里的 adapt_switch 为命名推断）');
