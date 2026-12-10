@@ -62,6 +62,16 @@ pre{max-height:250px;overflow:auto;background:var(--bg);border-radius:10px;paddi
 .tip.show{display:block}
 .tip.warn{background:rgba(255,149,0,.12);color:var(--orange)}
 .tip.bad{background:rgba(255,59,48,.1);color:var(--red)}
+.busy{position:fixed;top:0;right:0;bottom:0;left:0;background:rgba(0,0,0,.45);display:none;
+  align-items:center;justify-content:center;z-index:99;padding:24px}
+.busy.show{display:flex}
+.busyCard{background:var(--card);border-radius:20px;padding:26px 22px;text-align:center;width:100%;max-width:280px}
+.spinner{width:32px;height:32px;margin:0 auto 14px;border-radius:50%;border:3px solid var(--track);
+  border-top-color:var(--blue);animation:spin .9s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+.busyTitle{font-size:17px;font-weight:600}
+.busySub{font-size:13px;color:var(--dim);margin-top:6px;line-height:1.5}
+.busyNote{font-size:11px;color:var(--dim);margin-top:12px}
 </style>
 </head>
 <body>
@@ -138,6 +148,15 @@ pre{max-height:250px;overflow:auto;background:var(--bg);border-radius:10px;paddi
   <div class="cell" id="btnIssue">
     <div class="k">反馈问题</div>
     <div class="v">›</div>
+  </div>
+</div>
+
+<div class="busy" id="busy">
+  <div class="busyCard">
+    <div class="spinner"></div>
+    <div class="busyTitle">正在检测</div>
+    <div class="busySub" id="busySub">…</div>
+    <div class="busyNote">只读采集，请勿关闭页面</div>
   </div>
 </div>
 <script>
@@ -227,12 +246,17 @@ var detReport='';
 function detStep(t){$('detectStep').textContent=t;}
 var detRunning=false;
 var detTimer=0;
+var detGuard=0;
 function detReset(){
   detRunning=false;
   clearInterval(detTimer);
+  clearTimeout(detGuard);
+  busyHide();
   $('btnDetectGo').style.display='none';
   $('btnCopy').style.display='none';
 }
+function busyShow(t){$('busySub').textContent=t;$('busy').className='busy show';}
+function busyHide(){$('busy').className='busy';}
 $('btnDetect').onclick=function(){
   if(num('online')!==1){
     $('detectPanel').style.display='block';
@@ -256,19 +280,35 @@ $('btnDetectGo').onclick=function(){
   $('btnDetectGo').style.display='none';
   var left=30;
   detStep('采样中：请在 30 秒内拔掉充电线，再重新插上（剩余 30 秒）');
+  busyShow('采样中：请在 30 秒内拔线→再插线（剩余 30 秒）');
   clearInterval(detTimer);
   detTimer=setInterval(function(){
     left--;
-    if(left>0){detStep('采样中：请在 30 秒内拔掉充电线，再重新插上（剩余 '+left+' 秒）');}
-    else{clearInterval(detTimer);detStep('采样结束，正在整理节点清单…（约 15 秒）');}
+    if(left>0){
+      detStep('采样中：请在 30 秒内拔掉充电线，再重新插上（剩余 '+left+' 秒）');
+      busyShow('采样中：请在 30 秒内拔线→再插线（剩余 '+left+' 秒）');
+    }else{
+      clearInterval(detTimer);
+      detStep('采样结束，正在整理节点清单…（约 15 秒）');
+      busyShow('采样结束，正在整理节点清单…');
+    }
   },1000);
+  clearTimeout(detGuard);
+  detGuard=setTimeout(function(){
+    if(!detRunning){return;}
+    detRunning=false;
+    busyHide();
+    detStep('检测超时：未拿到结果，请重试一次');
+  },90000);
   run('sh /data/adb/modules/panglu/tools/detect.sh').then(function(p){
     clearInterval(detTimer);
+    clearTimeout(detGuard);
     var path=((p||'').trim().split('\n').pop()||'').trim();
     run('cat '+path).then(function(txt){
       detReport=txt||'';
       $('detectLog').textContent=detReport;
       detStep('完成，报告已写入 '+path);
+      busyHide();
       $('btnCopy').style.display='block';
       detRunning=false;
     });
