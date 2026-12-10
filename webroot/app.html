@@ -197,10 +197,11 @@ function run(cmd){
     }catch(e){res('');}
   });
 }
-var PAGE_VER='57';
-function plog(s){run('echo "'+s+' $(date +%H:%M:%S) page_v'+PAGE_VER+'" >> /sdcard/Download/panglu_probe.log');}
-run('grep "^version=" /data/adb/modules/panglu/module.prop 2>/dev/null | cut -d= -f2').then(function(t){
-  var dv=(t||'').trim();
+var PAGE_VER='58';
+function plog(s){run('echo '+String(s).replace(/ /g,'_')+' >> /sdcard/Download/panglu_probe.log');}
+plog('page_load_v'+PAGE_VER);
+run('cat /data/adb/modules/panglu/module.prop').then(function(t){
+  var dv=((t||'').match(/version=(\d+)/)||[])[1]||'';
   var e=$('ver');
   if(!dv){e.textContent='页面 v'+PAGE_VER+'（未读到磁盘版本）';return;}
   if(dv!==PAGE_VER){
@@ -212,7 +213,7 @@ run('grep "^version=" /data/adb/modules/panglu/module.prop 2>/dev/null | cut -d=
 });
 var AUTO_VERIFY=false;
 function loadAuto(){
-  run('grep "^auto_verify=" /data/adb/modules/panglu/settings.conf 2>/dev/null').then(function(t){
+  run('cat /data/adb/modules/panglu/settings.conf').then(function(t){
     AUTO_VERIFY=((t||'').indexOf('auto_verify=Y')>=0);
     $('swAuto').className='switch'+(AUTO_VERIFY?' on':'');
   });
@@ -359,18 +360,17 @@ function detCollect(){
       $('btnCopy').textContent='复制报告（未验证）';
       $('btnCopy').style.display='block';
       $('confirmText').textContent='节点清单、权限、当前值、协议已记录。是否继续验证开关节点？会临时停充最多 3 次、每次约 3 秒，随后立即写回原值，期间请不要操作充电线。';
-      run('grep "^auto_verify=" /data/adb/modules/panglu/settings.conf 2>/dev/null').then(function(t){
-        var auto=((t||'').indexOf('auto_verify=Y')>=0);
-        AUTO_VERIFY=auto;
-        $('swAuto').className='switch'+(auto?' on':'');
-        plog('collect_done auto='+(auto?'Y':'N'));
-        if(auto){
-          detStep('采集完成，按「自动验证」设置开始验证节点…');
-          detVerify();
-        }else{
-          confirmShow();
-        }
-      });
+      plog('collect_done_auto_'+(AUTO_VERIFY?'Y':'N'));
+      $('ver').textContent='v'+PAGE_VER+' · auto='+(AUTO_VERIFY?'Y':'N');
+      if(AUTO_VERIFY){
+        detStep('采集完成，按「自动验证」设置开始验证节点…');
+        detVerify();
+      }else{
+        confirmShow();
+        setTimeout(function(){
+          if(!detRunning && $('confirm').className.indexOf('show')<0){confirmShow();}
+        },4000);
+      }
     });
   });
 }
