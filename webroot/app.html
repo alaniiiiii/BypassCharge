@@ -197,7 +197,7 @@ function run(cmd){
     }catch(e){res('');}
   });
 }
-var PAGE_VER='59';
+var PAGE_VER='61';
 function plog(s){run('echo '+String(s).replace(/ /g,'_')+' >> /sdcard/Download/panglu_probe.log');}
 function setText(id,t){var e=$(id);if(e){e.textContent=t;}}
 window.onerror=function(m,src,line){plog('js_error_L'+(line||0)+'_'+String(m).replace(/ /g,'_'));};
@@ -381,12 +381,12 @@ function detVerify(){
   confirmHide();
   plog('probe_start');
   var t0=Date.now();
-  detSay('正在验证开关节点…（约需 35 秒，请勿操作充电线）');
+  detSay('正在验证开关节点…（约需 40~90 秒，请勿操作充电线）');
   if(detTimer){clearInterval(detTimer);}
   detTimer=setInterval(function(){
     if(!detRunning){clearInterval(detTimer);detTimer=0;return;}
     var s=Math.floor((Date.now()-t0)/1000);
-    busyShow('正在验证开关节点…（已 '+s+' 秒，约需 35 秒）');
+    busyShow('正在验证开关节点…（已 '+s+' 秒，通常 40~90 秒）');
   },1000);
   var guard=setTimeout(function(){ if(detRunning){detAbort('节点自检超时：脚本会自动写回原值，请确认充电是否恢复正常');} },150000);
   run(DET_SH+' probe').then(function(p){

@@ -145,12 +145,18 @@ if [ "$MODE" = "probe" ]; then
 	P_SW=""
 	P_ORIG=""
 	P_PROP=""
+	P_HIGH=""
+	P_LOW=""
 	restore_all()
 	{
 		[ -n "$P_SW" ] && echo "$P_ORIG" > "$P_SW" 2>/dev/null
 		P_SW=""
 		[ -n "$P_PROP" ] && setprop suto.bypass_charge "$P_PROP"
 		P_PROP=""
+		[ -n "$P_HIGH" ] && setprop suto.bypass_charge_battery_high "$P_HIGH"
+		[ -n "$P_LOW" ] && setprop suto.bypass_charge_battery_low "$P_LOW"
+		P_HIGH=""
+		P_LOW=""
 	}
 	trap 'restore_all' EXIT INT TERM
 	awk 'BEGIN{k=1} /^== test ==/{k=0} /^== adapt ==/{k=0} k{print}' "$OUT" > "$OUT.t" 2>/dev/null && mv "$OUT.t" "$OUT"
@@ -178,32 +184,75 @@ if [ "$MODE" = "probe" ]; then
 	echo "TEST start module_running=$MOD_RUN node=${swpath:-none} ibat_before=$(cat $B/current_now 2>/dev/null)" >> "$OUT"
 
 	if [ "$MOD_RUN" = "1" ]; then
-		# 模块接管中：用模块自己的旁路开关切换，不直接写节点（每段 3 秒峰值采样，低电流也能判定）
+		# 模块接管中：用模块自己的旁路开关切换，不直接写节点
+		# 注意：电量落在 恢复下限~进入旁路上限 之间时，模块按迟滞保持原状态，不会因 prop=Y 立刻进旁路，
+		# 这里临时把上限压到当前电量以下（测完恢复），并等待节点真正变成 0 才算进入旁路态
 		mp=$(getprop suto.bypass_charge)
+		mh=$(getprop suto.bypass_charge_battery_high)
+		ml=$(getprop suto.bypass_charge_battery_low)
+		cap=$(num "$(cat $B/capacity 2>/dev/null)")
+		sw_init=$(cat "$swpath" 2>/dev/null)
 		P_PROP=$mp
+		if [ "$cap" -lt "$(num "$mh")" ]; then
+			nvh=$((cap - 1))
+			nvl=$(num "$ml")
+			[ "$nvh" -le "$nvl" ] && nvl=$((nvh - 1))
+			[ "$nvl" -lt 65 ] && nvl=65
+			[ "$nvh" -le "$nvl" ] && nvh=$((nvl + 1))
+			P_HIGH=$mh
+			P_LOW=$ml
+			setprop suto.bypass_charge_battery_high "$nvh"
+			setprop suto.bypass_charge_battery_low "$nvl"
+			echo "TEST temp_threshold high=$nvh low=$nvl (原 high=$mh low=$ml cap=$cap)" >> "$OUT"
+		fi
 		setprop suto.bypass_charge Y
-		sleep 6
+		w=0
+		while [ "$w" -lt 22 ]; do
+			[ "$(cat "$swpath" 2>/dev/null)" = "0" ] && break
+			sleep 1
+			w=$((w + 1))
+		done
+		sw_off=$(cat "$swpath" 2>/dev/null)
 		ib_off=$(sample_peak)
 		st_off=$(cat $B/status 2>/dev/null)
 		vb_off=$(cat $U/voltage_now 2>/dev/null)
-		sw_off=$(cat "$swpath" 2>/dev/null)
 		setprop suto.bypass_charge N
-		sleep 8
+		w=0
+		while [ "$w" -lt 16 ]; do
+			[ "$(cat "$swpath" 2>/dev/null)" = "1" ] && break
+			sleep 1
+			w=$((w + 1))
+		done
+		sw_on=$(cat "$swpath" 2>/dev/null)
 		ib_on=$(sample_peak)
 		st_on=$(cat $B/status 2>/dev/null)
 		vb_on=$(cat $U/voltage_now 2>/dev/null)
-		sw_on=$(cat "$swpath" 2>/dev/null)
+		# 恢复阈值与开关属性
+		setprop suto.bypass_charge_battery_high "$mh"
+		setprop suto.bypass_charge_battery_low "$ml"
 		setprop suto.bypass_charge "$mp"
+		P_HIGH=""
+		P_LOW=""
 		P_PROP=""
-		sleep 6
+		# 让最终状态与阈值一致：低于进入上限时，用户预期是充电态
+		if [ "$cap" -lt "$(num "$mh")" ] && [ "$(cat "$swpath" 2>/dev/null)" != "1" ]; then
+			setprop suto.bypass_charge_battery_low $((cap + 1))
+			setprop suto.bypass_charge_battery_high $((cap + 2))
+			sleep 12
+			setprop suto.bypass_charge_battery_high "$mh"
+			setprop suto.bypass_charge_battery_low "$ml"
+			sleep 4
+		fi
 		ib_bk=$(sample_peak)
 		echo "TEST bypass_on  ibat=$ib_off status=$st_off vbus=$vb_off sw=$sw_off" >> "$OUT"
 		echo "TEST bypass_off ibat=$ib_on status=$st_on vbus=$vb_on sw=$sw_on" >> "$OUT"
-		echo "TEST restored prop=$mp ibat=$ib_bk status=$(cat $B/status 2>/dev/null) sw=$(cat "$swpath" 2>/dev/null)" >> "$OUT"
+		echo "TEST restored prop=$mp ibat=$ib_bk status=$(cat $B/status 2>/dev/null) sw=$(cat "$swpath" 2>/dev/null) sw_at_start=$sw_init" >> "$OUT"
 		ofl=$(abs "$ib_off")
 		onl=$(abs "$ib_on")
 		verdict=NO_EFFECT
-		if [ "$onl" -lt 80 ]; then
+		if [ "$sw_off" != "0" ] || [ "$sw_on" != "1" ]; then
+			verdict=STATE_NOT_REACHED
+		elif [ "$onl" -lt 80 ]; then
 			verdict=INSUFFICIENT_CURRENT
 		elif [ "$ofl" -le 120 ] || [ $((ofl * 10)) -le $((onl * 5)) ]; then
 			verdict=TRUE_BYPASS
@@ -211,7 +260,12 @@ if [ "$MODE" = "probe" ]; then
 			verdict=PARTIAL_LIMIT
 		fi
 		restore=0
-		[ "$ib_bk" -le 120 ] && restore=1
+		final_sw=$(cat "$swpath" 2>/dev/null)
+		if [ "$cap" -ge "$(num "$mh")" ]; then
+			[ "$final_sw" = "0" ] && restore=1
+		else
+			[ "$final_sw" = "1" ] && restore=1
+		fi
 		echo "TEST result verdict=$verdict restore_ok=$restore" >> "$OUT"
 		rm -rf "$TMP" 2>/dev/null
 		emit_adapt 1 "$swpath" "$verdict" 0 1
