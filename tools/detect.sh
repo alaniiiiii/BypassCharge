@@ -58,30 +58,55 @@ cnt=$(wc -l < "$TMP/nodes")
 SWF=/sys/class/power_supply/battery/charging_enabled
 [ -f /sys/class/oplus_chg/battery/mmi_charging_enable ] && SWF=/sys/class/oplus_chg/battery/mmi_charging_enable
 log "== sample =="
-log "sample_start=$(date '+%T') window=${SECS}s frames=1/s nodes=$cnt sw_node=$SWF"
-log "采样期间请拔掉充电线，再重新插上（全程只读，不写任何节点）"
+log "sample_start=$(date '+%T') window=${SECS}s fast=~2.5/s snapshot=3s nodes=$cnt sw_node=$SWF"
+log "采样期间请拔掉充电线，再重新插上（可重复；全程只读，不写任何节点）"
 i=1
 while [ "$i" -le "$cnt" ]; do : > "$TMP/v$i"; i=$((i + 1)); done
-: > "$TMP/online"
+: > "$TMP/fast"
 
 st=$(date +%s)
-t=0
-while [ "$t" -lt "$SECS" ]; do
-	t=$(( $(date +%s) - st + 1 ))
-	[ "$t" -gt "$SECS" ] && break
-	n=1
-	while read -r p; do
-		v=$(cat "$p" 2>/dev/null | tr -d '\n' | head -c 24)
-		echo "$v" >> "$TMP/v$n"
-		n=$((n + 1))
-	done < "$TMP/nodes"
-	cat $U/online >> "$TMP/online" 2>/dev/null
-	log "frame t=$t online=$(cat $U/online 2>/dev/null) vbus=$(cat $U/voltage_now 2>/dev/null) ibat=$(cat $B/current_now 2>/dev/null) cc=$(cat $B/charge_counter 2>/dev/null) sw=$(cat $SWF 2>/dev/null)"
-	now=$(date +%s)
-	nxt=$((st + t))
-	[ "$now" -lt "$nxt" ] && sleep $((nxt - now))
+sc=0
+lastsnap=-1
+while : ; do
+	el=$(( $(date +%s) - st ))
+	[ "$el" -ge "$SECS" ] && break
+	on=$(cat $U/online 2>/dev/null)
+	sw=$(cat $SWF 2>/dev/null)
+	ib=$(cat $B/current_now 2>/dev/null)
+	echo "$el $on $sw $ib" >> "$TMP/fast"
+	if [ "$el" != "$lastsnap" ] && [ $((el % 3)) -eq 0 ]; then
+		lastsnap=$el
+		sc=$((sc + 1))
+		n=1
+		while read -r p; do
+			v=$(cat "$p" 2>/dev/null | tr -d '\n' | head -c 24)
+			echo "$v" >> "$TMP/v$n"
+			n=$((n + 1))
+		done < "$TMP/nodes"
+		log "frame n=$sc t=${el}s online=$on vbus=$(cat $U/voltage_now 2>/dev/null) ibat=$ib cc=$(cat $B/charge_counter 2>/dev/null) sw=$sw"
+	fi
+	sleep 0.2 2>/dev/null || sleep 1
 done
-log "sample_end=$(date '+%T')"
+log "sample_end=$(date '+%T') fast_samples=$(wc -l < "$TMP/fast")"
+
+log "== sample_events =="
+prev=""
+prevsw=""
+ev=0
+evsw=0
+while read -r el o s i; do
+	if [ -n "$prev" ] && [ "$o" != "$prev" ]; then
+		ev=$((ev + 1))
+		log "EVENT online $prev->$o at t=${el}s"
+	fi
+	prev="$o"
+	if [ -n "$prevsw" ] && [ "$s" != "$prevsw" ]; then
+		evsw=$((evsw + 1))
+		log "EVENT sw $prevsw->$s at t=${el}s"
+	fi
+	prevsw="$s"
+done < "$TMP/fast"
+[ "$ev" -eq 0 ] && log "EVENT none：窗口内 online 无变化（拔插未发生，或太快没采到）"
 
 log "== sample_changes =="
 changed=0
@@ -113,9 +138,10 @@ while read -r p; do
 	fi
 	n=$((n + 1))
 done < "$TMP/nodes"
-online_u=$(sort -u "$TMP/online" 2>/dev/null | tr '\n' ',' | sed 's/,$//')
-log "online_seq_values=$online_u switch_changed=$changed total_nodes=$cnt"
-if [ "$(sort -u "$TMP/online" 2>/dev/null | wc -l)" -le 1 ]; then
+online_u=$(cut -d' ' -f2 "$TMP/fast" 2>/dev/null | sort -u | tr '\n' ',' | sed 's/,$//')
+sw_u=$(cut -d' ' -f3 "$TMP/fast" 2>/dev/null | sort -u | tr '\n' ',' | sed 's/,$//')
+log "online_seq_values=$online_u sw_seq_values=$sw_u switch_changed=$changed total_nodes=$cnt"
+if [ "$ev" -eq 0 ]; then
 	log "WARN 未检测到拔插事件（online 全程=$(cat $U/online 2>/dev/null)）：请重新检测，并在 30 秒内拔线→再插线"
 fi
 rm -rf "$TMP" 2>/dev/null
