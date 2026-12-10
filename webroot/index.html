@@ -276,8 +276,16 @@ function openUrl(u){run('am start -a android.intent.action.VIEW -d "'+u+'" >/dev
 $('btnHome').onclick=function(){openUrl('https://github.com/alaniiiiii/BypassCharge');};
 $('btnIssue').onclick=function(){openUrl('https://github.com/alaniiiiii/BypassCharge/issues');};
 function initZones(){
-  run('for z in /sys/class/thermal/thermal_zone*; do t=$(cat $z/type 2>/dev/null); case "$t" in cpu*-usr) echo "$z";; esac; done').then(function(out){
-    CT_ZONES=(out||'').trim().split('\n').filter(function(s){return s.indexOf('/sys/')===0;}).slice(0,20);
+  run('for z in /sys/class/thermal/thermal_zone*; do echo "$z $(cat $z/type 2>/dev/null)"; done').then(function(out){
+    var usr=[],plain=[];
+    (out||'').trim().split('\n').forEach(function(l){
+      l=l.trim(); if(l.indexOf('/sys/')!==0){return;}
+      var sp=l.indexOf(' '); if(sp<0){return;}
+      var p=l.slice(0,sp),t=l.slice(sp+1).trim();
+      if(/-usr$/.test(t)){usr.push(p);}
+      else if(/^cpu-\d+-\d+$/.test(t)||/^cpuss-\d+$/.test(t)){plain.push(p);}
+    });
+    CT_ZONES=(usr.length?usr:plain).slice(0,24);
     tick();
   });
 }
