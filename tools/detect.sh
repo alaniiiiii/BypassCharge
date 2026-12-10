@@ -76,6 +76,22 @@ guess_switch()
 }
 
 num() { case "$1" in ''|*[!0-9-]*) echo 0 ;; *) echo "$1" ;; esac; }
+abs() { a=$1; [ "$a" -lt 0 ] && a=$((0 - a)); echo "$a"; }
+# 连续采样 3 秒，返回绝对值最大的电池电流（mA），用于抵抗瞬态抖动
+sample_peak()
+{
+	m=0
+	mv=0
+	i=0
+	while [ "$i" -lt 3 ]; do
+		v=$(num "$(cat $B/current_now 2>/dev/null)")
+		av=$(abs "$v")
+		if [ "$av" -gt "$m" ]; then m=$av; mv=$v; fi
+		i=$((i + 1))
+		sleep 1
+	done
+	echo "$mv"
+}
 
 emit_adapt()
 {
@@ -133,7 +149,7 @@ if [ "$MODE" = "probe" ]; then
 		P_PROP=""
 	}
 	trap 'restore_all' EXIT INT TERM
-	awk 'BEGIN{k=1} /^== adapt ==/{k=0} k{print}' "$OUT" > "$OUT.t" 2>/dev/null && mv "$OUT.t" "$OUT"
+	awk 'BEGIN{k=1} /^== test ==/{k=0} /^== adapt ==/{k=0} k{print}' "$OUT" > "$OUT.t" 2>/dev/null && mv "$OUT.t" "$OUT"
 	echo "== test ==" >> "$OUT"
 	on=$(cat $U/online 2>/dev/null)
 	ibt=$(num "$(cat $B/temp 2>/dev/null)")
@@ -158,30 +174,38 @@ if [ "$MODE" = "probe" ]; then
 	echo "TEST start module_running=$MOD_RUN node=${swpath:-none} ibat_before=$(cat $B/current_now 2>/dev/null)" >> "$OUT"
 
 	if [ "$MOD_RUN" = "1" ]; then
-		# 模块接管中：用模块自己的旁路开关切换，不直接写节点
+		# 模块接管中：用模块自己的旁路开关切换，不直接写节点（每段 3 秒峰值采样，低电流也能判定）
 		mp=$(getprop suto.bypass_charge)
 		P_PROP=$mp
 		setprop suto.bypass_charge Y
-		sleep 5
-		ib_off=$(num "$(cat $B/current_now 2>/dev/null)")
+		sleep 6
+		ib_off=$(sample_peak)
 		st_off=$(cat $B/status 2>/dev/null)
 		vb_off=$(cat $U/voltage_now 2>/dev/null)
 		sw_off=$(cat "$swpath" 2>/dev/null)
 		setprop suto.bypass_charge N
-		sleep 6
-		ib_on=$(num "$(cat $B/current_now 2>/dev/null)")
+		sleep 8
+		ib_on=$(sample_peak)
 		st_on=$(cat $B/status 2>/dev/null)
 		vb_on=$(cat $U/voltage_now 2>/dev/null)
 		sw_on=$(cat "$swpath" 2>/dev/null)
 		setprop suto.bypass_charge "$mp"
 		P_PROP=""
-		sleep 5
-		ib_bk=$(num "$(cat $B/current_now 2>/dev/null)")
+		sleep 6
+		ib_bk=$(sample_peak)
 		echo "TEST bypass_on  ibat=$ib_off status=$st_off vbus=$vb_off sw=$sw_off" >> "$OUT"
 		echo "TEST bypass_off ibat=$ib_on status=$st_on vbus=$vb_on sw=$sw_on" >> "$OUT"
 		echo "TEST restored prop=$mp ibat=$ib_bk status=$(cat $B/status 2>/dev/null) sw=$(cat "$swpath" 2>/dev/null)" >> "$OUT"
+		ofl=$(abs "$ib_off")
+		onl=$(abs "$ib_on")
 		verdict=NO_EFFECT
-		if [ "$ib_off" -ge -120 ] && [ "$ib_off" -le 120 ] && [ "$ib_on" -lt -150 ]; then verdict=TRUE_BYPASS; fi
+		if [ "$onl" -lt 80 ]; then
+			verdict=INSUFFICIENT_CURRENT
+		elif [ "$ofl" -le 120 ] || [ $((ofl * 10)) -le $((onl * 5)) ]; then
+			verdict=TRUE_BYPASS
+		elif [ $((ofl * 10)) -le $((onl * 8)) ]; then
+			verdict=PARTIAL_LIMIT
+		fi
 		restore=0
 		[ "$ib_bk" -le 120 ] && restore=1
 		echo "TEST result verdict=$verdict restore_ok=$restore" >> "$OUT"
@@ -205,30 +229,37 @@ if [ "$MODE" = "probe" ]; then
 		echo "TEST $f begin orig=$orig" >> "$OUT"
 		if [ "$orig" = "0" ]; then
 			echo 1 > "$f" 2>/dev/null
-			sleep 2
+			sleep 4
+			ib_on=$(sample_peak)
+		else
+			ib_on=$(sample_peak)
 		fi
 		echo 0 > "$f" 2>/dev/null
-		sleep 3
-		ibo=$(num "$(cat $B/current_now 2>/dev/null)")
+		sleep 5
+		ibo=$(sample_peak)
 		sto=$(cat $B/status 2>/dev/null)
 		ono=$(cat $U/online 2>/dev/null)
 		vbo=$(cat $U/voltage_now 2>/dev/null)
 		echo "$orig" > "$f" 2>/dev/null
 		P_SW=""
-		sleep 2
+		sleep 3
 		rv=$(cat "$f" 2>/dev/null | tr -d '\n' | head -c 4)
-		ibr=$(num "$(cat $B/current_now 2>/dev/null)")
+		ibr=$(sample_peak)
+		ofl=$(abs "$ibo")
+		onl=$(abs "$ib_on")
 		verdict=NO_EFFECT
 		if [ "$ono" = "0" ]; then
 			verdict=INPUT_CUT
-		elif [ "$ibo" -ge -120 ] && [ "$ibo" -le 120 ]; then
+		elif [ "$onl" -lt 80 ]; then
+			verdict=INSUFFICIENT_CURRENT
+		elif [ "$ofl" -le 120 ] || [ $((ofl * 10)) -le $((onl * 5)) ]; then
 			verdict=TRUE_BYPASS
-		elif [ "$ibo" -lt -200 ]; then
+		elif [ $((ofl * 10)) -le $((onl * 8)) ]; then
 			verdict=PARTIAL_LIMIT
 		fi
 		restore=0
 		[ "$rv" = "$orig" ] && restore=1
-		echo "TEST $f off_ibat=$ibo off_status=$sto off_online=$ono off_vbus=$vbo verdict=$verdict restore_value=$rv restore_ok=$restore" >> "$OUT"
+		echo "TEST $f on_ibat=$ib_on off_ibat=$ibo off_status=$sto off_online=$ono off_vbus=$vbo verdict=$verdict restore_value=$rv restore_ok=$restore" >> "$OUT"
 		if [ "$verdict" = "TRUE_BYPASS" ] && [ "$restore" = "1" ]; then
 			best=$f
 			bestv=TRUE_BYPASS
