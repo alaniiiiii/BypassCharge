@@ -53,6 +53,7 @@ input[type=number]::-webkit-inner-spin-button{-webkit-appearance:none;margin:0}
   background:var(--blue);color:#fff;font-size:17px;font-weight:600;font-family:inherit}
 .btn:active{opacity:.75}
 .btn.mini{width:auto;padding:9px 16px;margin:0;font-size:15px;border-radius:11px}
+.btn.off{opacity:.35}
 pre{max-height:250px;overflow:auto;background:var(--bg);border-radius:10px;padding:10px;
   font-size:11px;line-height:1.45;white-space:pre-wrap;word-break:break-all;margin:0 0 10px;
   user-select:text;-webkit-user-select:text}
@@ -116,7 +117,7 @@ pre{max-height:250px;overflow:auto;background:var(--bg);border-radius:10px;paddi
 
 <div class="card">
   <div class="cell" style="border:none">
-    <div><div class="k">旁路检测</div><div class="sub">点开始后需再次确认，建议插着充电线</div></div>
+    <div><div class="k">旁路检测</div><div class="sub" id="detSub">必须插着充电线才能开始</div></div>
     <button class="btn mini" id="btnDetect">开始</button>
   </div>
 </div>
@@ -199,6 +200,8 @@ function tick(){
     var on=(D.bypass||'')==='Y';
     $('sw').className='switch'+(on?' on':'');
     $('swSub').textContent='需要充满电时关闭';
+    $('btnDetect').className='btn mini'+(ON===1?'':' off');
+    $('detSub').textContent=ON===1?'必须插着充电线才能开始':'未检测到充电线，必须插线后才能开始';
     if(document.activeElement!==$('high')&&D.high!==undefined){$('high').value=D.high;}
     if(document.activeElement!==$('low')&&D.low!==undefined){$('low').value=D.low;}
   });
@@ -229,15 +232,24 @@ function detReset(){
   $('btnCopy').style.display='none';
 }
 $('btnDetect').onclick=function(){
+  if(num('online')!==1){
+    $('detectPanel').style.display='block';
+    $('detectLog').textContent='';
+    detReport='';
+    detReset();
+    detStep('未检测到充电线：必须插上充电线后才能开始检测');
+    return;
+  }
   $('detectPanel').style.display='block';
   $('detectLog').textContent='';
   detReport='';
   detReset();
-  detStep('请先插入充电线，然后点「开始检测」');
+  detStep('已检测到充电线，点「开始检测」采集（约 15 秒，只读）');
   $('btnDetectGo').style.display='block';
 };
 $('btnDetectGo').onclick=function(){
   if(detRunning){return;}
+  if(num('online')!==1){detStep('未检测到充电线：必须插上充电线后才能开始检测');return;}
   detRunning=true;
   $('btnDetectGo').style.display='none';
   detStep('正在采集（约 15 秒，只读）…');
