@@ -226,8 +226,10 @@ $('low').addEventListener('change',applyThresholds);
 var detReport='';
 function detStep(t){$('detectStep').textContent=t;}
 var detRunning=false;
+var detTimer=0;
 function detReset(){
   detRunning=false;
+  clearInterval(detTimer);
   $('btnDetectGo').style.display='none';
   $('btnCopy').style.display='none';
 }
@@ -244,7 +246,7 @@ $('btnDetect').onclick=function(){
   $('detectLog').textContent='';
   detReport='';
   detReset();
-  detStep('已检测到充电线，点「开始检测」采集（约 15 秒，只读）');
+  detStep('已检测到充电线。点「开始检测」后，请在 30 秒内拔线→再插线（只读，全程约 45 秒）');
   $('btnDetectGo').style.display='block';
 };
 $('btnDetectGo').onclick=function(){
@@ -252,8 +254,16 @@ $('btnDetectGo').onclick=function(){
   if(num('online')!==1){detStep('未检测到充电线：必须插上充电线后才能开始检测');return;}
   detRunning=true;
   $('btnDetectGo').style.display='none';
-  detStep('正在采集（约 15 秒，只读）…');
+  var left=30;
+  detStep('采样中：请在 30 秒内拔掉充电线，再重新插上（剩余 30 秒）');
+  clearInterval(detTimer);
+  detTimer=setInterval(function(){
+    left--;
+    if(left>0){detStep('采样中：请在 30 秒内拔掉充电线，再重新插上（剩余 '+left+' 秒）');}
+    else{clearInterval(detTimer);detStep('采样结束，正在整理节点清单…（约 15 秒）');}
+  },1000);
   run('sh /data/adb/modules/panglu/tools/detect.sh').then(function(p){
+    clearInterval(detTimer);
     var path=((p||'').trim().split('\n').pop()||'').trim();
     run('cat '+path).then(function(txt){
       detReport=txt||'';
