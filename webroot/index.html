@@ -54,7 +54,8 @@ input[type=number]::-webkit-inner-spin-button{-webkit-appearance:none;margin:0}
 .btn:active{opacity:.75}
 .btn.mini{width:auto;padding:9px 16px;margin:0;font-size:15px;border-radius:11px}
 pre{max-height:250px;overflow:auto;background:var(--bg);border-radius:10px;padding:10px;
-  font-size:11px;line-height:1.45;white-space:pre-wrap;word-break:break-all;margin:0 0 10px}
+  font-size:11px;line-height:1.45;white-space:pre-wrap;word-break:break-all;margin:0 0 10px;
+  user-select:text;-webkit-user-select:text}
 .note{font-size:13px;line-height:1.7;color:var(--fg);text-align:left;margin-top:2px}
 .tip{padding:12px 14px;border-radius:14px;font-size:13px;line-height:1.55;display:none;margin-bottom:12px}
 .tip.show{display:block}
@@ -115,7 +116,7 @@ pre{max-height:250px;overflow:auto;background:var(--bg);border-radius:10px;paddi
 
 <div class="card">
   <div class="cell" style="border:none">
-    <div><div class="k">旁路检测</div><div class="sub">建议插着充电线，采集约 15 秒</div></div>
+    <div><div class="k">旁路检测</div><div class="sub">点开始后需再次确认，建议插着充电线</div></div>
     <button class="btn mini" id="btnDetect">开始</button>
   </div>
 </div>
@@ -123,7 +124,8 @@ pre{max-height:250px;overflow:auto;background:var(--bg);border-radius:10px;paddi
 <div class="card" id="detectPanel" style="display:none">
   <div class="cell" style="border:none"><div class="k" id="detectStep">…</div></div>
   <pre id="detectLog"></pre>
-  <button class="btn" id="btnCopy">复制报告</button>
+  <button class="btn" id="btnDetectGo" style="display:none">开始检测</button>
+  <button class="btn" id="btnCopy" style="display:none">复制报告</button>
   <button class="btn" id="btnCancel" style="background:transparent;color:var(--dim)">关闭</button>
 </div>
 
@@ -219,10 +221,24 @@ $('low').addEventListener('change',applyThresholds);
 
 var detReport='';
 function detStep(t){$('detectStep').textContent=t;}
+var detRunning=false;
+function detReset(){
+  detRunning=false;
+  $('btnDetectGo').style.display='none';
+  $('btnCopy').style.display='none';
+}
 $('btnDetect').onclick=function(){
   $('detectPanel').style.display='block';
   $('detectLog').textContent='';
   detReport='';
+  detReset();
+  detStep('请先插入充电线，然后点「开始检测」');
+  $('btnDetectGo').style.display='block';
+};
+$('btnDetectGo').onclick=function(){
+  if(detRunning){return;}
+  detRunning=true;
+  $('btnDetectGo').style.display='none';
   detStep('正在采集（约 15 秒，只读）…');
   run('sh /data/adb/modules/panglu/tools/detect.sh').then(function(p){
     var path=((p||'').trim().split('\n').pop()||'').trim();
@@ -230,14 +246,31 @@ $('btnDetect').onclick=function(){
       detReport=txt||'';
       $('detectLog').textContent=detReport;
       detStep('完成，报告已写入 '+path);
+      $('btnCopy').style.display='block';
+      detRunning=false;
     });
   });
 };
 $('btnCopy').onclick=function(){
   if(!detReport){return;}
-  try{navigator.clipboard.writeText(detReport);detStep('已复制到剪贴板');}catch(e){detStep('复制失败，请直接发文件');}
+  var done=function(){detStep('报告已复制');};
+  var fallback=function(){
+    try{
+      var ta=document.createElement('textarea');
+      ta.value=detReport;
+      ta.style.position='fixed';ta.style.top='0';ta.style.opacity='0';
+      document.body.appendChild(ta);
+      ta.focus();ta.select();
+      var r=document.execCommand('copy');
+      document.body.removeChild(ta);
+      detStep(r?'报告已复制':'复制失败，请长按报告手动选择');
+    }catch(e){detStep('复制失败，请长按报告手动选择');}
+  };
+  if(navigator.clipboard&&navigator.clipboard.writeText){
+    navigator.clipboard.writeText(detReport).then(done).catch(fallback);
+  }else{fallback();}
 };
-$('btnCancel').onclick=function(){$('detectPanel').style.display='none';};
+$('btnCancel').onclick=function(){$('detectPanel').style.display='none';detReset();};
 function openUrl(u){run('am start -a android.intent.action.VIEW -d "'+u+'" >/dev/null 2>&1');}
 $('btnHome').onclick=function(){openUrl('https://github.com/alaniiiiii/BypassCharge');};
 $('btnIssue').onclick=function(){openUrl('https://github.com/alaniiiiii/BypassCharge/issues');};

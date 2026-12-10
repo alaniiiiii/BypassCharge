@@ -75,7 +75,12 @@ done
 log "== thermal_cpu =="
 for z in /sys/class/thermal/thermal_zone*; do
 	t=$(cat $z/type 2>/dev/null)
-	case "$t" in *usr|cpu*|soc*) log "$(basename $z) $t=$(cat $z/temp 2>/dev/null)";; esac
+	v=$(cat $z/temp 2>/dev/null)
+	case "$v" in ''|*[!0-9]*) continue;; esac
+	if [ "$v" -lt 15000 ] || [ "$v" -gt 120000 ]; then
+		continue
+	fi
+	case "$t" in *usr|cpu*) log "$(basename $z) $t=$v";; esac
 done
 
 log "== end =="
