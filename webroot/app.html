@@ -180,7 +180,7 @@ pre{max-height:250px;overflow:auto;background:var(--bg);border-radius:10px;paddi
 <div class="busy" id="confirm">
   <div class="busyCard">
     <div class="confirmTitle">验证开关节点？</div>
-    <div class="confirmText">会临时停充最多 3 次、每次约 3 秒，随后立即写回原值。</div>
+    <div class="confirmText" id="confirmText">会临时停充最多 3 次、每次约 3 秒，随后立即写回原值。</div>
     <button class="btn" id="btnProbeOk" style="margin-top:16px">确认验证</button>
     <button class="btn" id="btnProbeCancel" style="background:transparent;color:var(--dim)">取消</button>
   </div>
@@ -197,8 +197,10 @@ function run(cmd){
     }catch(e){res('');}
   });
 }
-var PAGE_VER='58';
+var PAGE_VER='59';
 function plog(s){run('echo '+String(s).replace(/ /g,'_')+' >> /sdcard/Download/panglu_probe.log');}
+function setText(id,t){var e=$(id);if(e){e.textContent=t;}}
+window.onerror=function(m,src,line){plog('js_error_L'+(line||0)+'_'+String(m).replace(/ /g,'_'));};
 plog('page_load_v'+PAGE_VER);
 run('cat /data/adb/modules/panglu/module.prop').then(function(t){
   var dv=((t||'').match(/version=(\d+)/)||[])[1]||'';
@@ -359,9 +361,9 @@ function detCollect(){
       detRunning=false;
       $('btnCopy').textContent='复制报告（未验证）';
       $('btnCopy').style.display='block';
-      $('confirmText').textContent='节点清单、权限、当前值、协议已记录。是否继续验证开关节点？会临时停充最多 3 次、每次约 3 秒，随后立即写回原值，期间请不要操作充电线。';
       plog('collect_done_auto_'+(AUTO_VERIFY?'Y':'N'));
-      $('ver').textContent='v'+PAGE_VER+' · auto='+(AUTO_VERIFY?'Y':'N');
+      setText('confirmText','节点清单、权限、当前值、协议已记录。是否继续验证开关节点？会临时停充最多 3 次、每次约 3 秒，随后立即写回原值，期间请不要操作充电线。');
+      setText('ver','v'+PAGE_VER+' · auto='+(AUTO_VERIFY?'Y':'N'));
       if(AUTO_VERIFY){
         detStep('采集完成，按「自动验证」设置开始验证节点…');
         detVerify();
