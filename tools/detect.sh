@@ -1,7 +1,8 @@
 #!/system/bin/sh
-# 旁路检测（两段式，全程只读，不写任何节点）
-#   detect.sh base  -> 记录充电基线快照（约 1~2 秒）
-#   detect.sh after -> 与基线逐节点对比 + 生成节点清单（约 15 秒）
+# 旁路检测（三段式，全程只读；仅 probe 段会按需短暂改变充电状态）
+#   detect.sh base  -> 记录充电基线快照（约 1 秒）
+#   detect.sh after -> 与基线逐节点对比 + 节点清单 + adapt 块（约 15 秒）
+#   detect.sh probe -> 验证开关节点：模块接管时用模块开关切换，否则做受控写测试
 OUT_DIR=/sdcard/Download
 [ -d "$OUT_DIR" ] || OUT_DIR=/data/local/tmp
 OUT="$OUT_DIR/panglu_report.txt"
@@ -45,6 +46,72 @@ for d in /sys/class/power_supply/* /sys/class/qcom-battery; do
 done
 sort -u "$TMP/nodes" > "$TMP/nodes.u" 2>/dev/null && mv "$TMP/nodes.u" "$TMP/nodes"
 
+# 只取“像开关”的可写候选（不含 input_suspend，避免切断输入）
+switch_candidates()
+{
+	for d in /sys/class/power_supply/*; do
+		for f in "$d"/*; do
+			bn=$(basename "$f" 2>/dev/null)
+			case "$bn" in
+				*mmi_charging*|*charging_enable*|*charge_enable*|*stop_charge*|*charge_disable*)
+					[ -w "$f" ] && echo "$f" ;;
+			esac
+		done
+	done
+	[ -w /sys/class/oplus_chg/battery/mmi_charging_enable ] && echo /sys/class/oplus_chg/battery/mmi_charging_enable
+}
+
+guess_switch()
+{
+	sw=""
+	for f in $(switch_candidates); do
+		case "$f" in *mmi_charging_enable*) sw=$f; break ;; esac
+	done
+	if [ -z "$sw" ]; then
+		for f in $(switch_candidates); do
+			case "$f" in *charging_enabled*|*charging_enable*) sw=$f; break ;; esac
+		done
+	fi
+	echo "$sw"
+}
+
+num() { case "$1" in ''|*[!0-9-]*) echo 0 ;; *) echo "$1" ;; esac; }
+
+emit_adapt()
+{
+	verified=$1
+	swpath=$2
+	verdict=$3
+	offv=$4
+	onv=$5
+	cpu=$(for z in /sys/class/thermal/thermal_zone*; do t=$(cat $z/type 2>/dev/null); case "$t" in cpu*) echo "$t";; esac; done | head -4 | tr '\n' ',')
+	cpu=$(echo "$cpu" | sed 's/,$//')
+	vlimit=""
+	[ -w /sys/class/power_supply/usb/voltage_max_limit ] && vlimit=/sys/class/power_supply/usb/voltage_max_limit
+	protonode=""
+	[ -f /sys/class/oplus_chg/usb/fast_chg_type ] && protonode=/sys/class/oplus_chg/usb/fast_chg_type
+	if [ -z "$protonode" ] && [ -f $U/real_type ]; then protonode=$U/real_type; fi
+	on=$(cat $U/online 2>/dev/null)
+	ib=$(num "$(cat $B/current_now 2>/dev/null)")
+	tb=0
+	if [ "$on" = "1" ] && [ "$ib" -ge -120 ] && [ "$ib" -le 120 ]; then tb=1; fi
+	{
+		echo "== adapt =="
+		echo "adapt_model=$(getprop ro.product.model) adapt_device=$(getprop ro.product.device) adapt_sdk=$(getprop ro.build.version.sdk)"
+		echo "adapt_rom=$(getprop ro.build.display.id)"
+		echo "adapt_kernel=$(uname -r)"
+		echo "adapt_switch=${swpath:-none}"
+		echo "adapt_switch_verified=$verified"
+		echo "adapt_switch_off_value=$offv adapt_switch_on_value=$onv"
+		echo "adapt_switch_effect=${verdict:-untested}"
+		echo "adapt_volt_limit=${vlimit:-none}"
+		echo "adapt_proto_node=${protonode:-none}"
+		echo "adapt_batt_temp=$B/temp"
+		echo "adapt_cpu_zone_types=${cpu:-none}"
+		echo "adapt_true_bypass_now=$tb"
+	} >> "$OUT"
+}
+
 snapshot()
 {
 	while read -r p; do
@@ -52,6 +119,140 @@ snapshot()
 	done < "$TMP/nodes"
 }
 
+# ---------------- probe：验证开关节点 ----------------
+if [ "$MODE" = "probe" ]; then
+	[ -f "$OUT" ] || : > "$OUT"
+	P_SW=""
+	P_ORIG=""
+	P_PROP=""
+	restore_all()
+	{
+		[ -n "$P_SW" ] && echo "$P_ORIG" > "$P_SW" 2>/dev/null
+		P_SW=""
+		[ -n "$P_PROP" ] && setprop suto.bypass_charge "$P_PROP"
+		P_PROP=""
+	}
+	trap 'restore_all' EXIT INT TERM
+	awk 'BEGIN{k=1} /^== adapt ==/{k=0} k{print}' "$OUT" > "$OUT.t" 2>/dev/null && mv "$OUT.t" "$OUT"
+	echo "== test ==" >> "$OUT"
+	on=$(cat $U/online 2>/dev/null)
+	ibt=$(num "$(cat $B/temp 2>/dev/null)")
+	if [ "$on" != "1" ]; then
+		echo "TEST SKIP reason=input_offline（请插着充电线再验证节点）" >> "$OUT"
+		rm -rf "$TMP" 2>/dev/null
+		emit_adapt 0 "$(guess_switch)" input_offline 0 1
+		echo "$OUT"
+		exit 0
+	fi
+	if [ "$ibt" -gt 420 ]; then
+		echo "TEST SKIP reason=battery_hot temp=$ibt（超过 42℃，为安全起见不验证）" >> "$OUT"
+		rm -rf "$TMP" 2>/dev/null
+		emit_adapt 0 "$(guess_switch)" battery_hot 0 1
+		echo "$OUT"
+		exit 0
+	fi
+
+	MOD_RUN=0
+	ps -ef 2>/dev/null | grep '[B]ypass_Charge.sh' >/dev/null 2>&1 && MOD_RUN=1
+	swpath=$(guess_switch)
+	echo "TEST start module_running=$MOD_RUN node=${swpath:-none} ibat_before=$(cat $B/current_now 2>/dev/null)" >> "$OUT"
+
+	if [ "$MOD_RUN" = "1" ]; then
+		# 模块接管中：用模块自己的旁路开关切换，不直接写节点
+		mp=$(getprop suto.bypass_charge)
+		P_PROP=$mp
+		setprop suto.bypass_charge Y
+		sleep 5
+		ib_off=$(num "$(cat $B/current_now 2>/dev/null)")
+		st_off=$(cat $B/status 2>/dev/null)
+		vb_off=$(cat $U/voltage_now 2>/dev/null)
+		sw_off=$(cat "$swpath" 2>/dev/null)
+		setprop suto.bypass_charge N
+		sleep 6
+		ib_on=$(num "$(cat $B/current_now 2>/dev/null)")
+		st_on=$(cat $B/status 2>/dev/null)
+		vb_on=$(cat $U/voltage_now 2>/dev/null)
+		sw_on=$(cat "$swpath" 2>/dev/null)
+		setprop suto.bypass_charge "$mp"
+		P_PROP=""
+		sleep 5
+		ib_bk=$(num "$(cat $B/current_now 2>/dev/null)")
+		echo "TEST bypass_on  ibat=$ib_off status=$st_off vbus=$vb_off sw=$sw_off" >> "$OUT"
+		echo "TEST bypass_off ibat=$ib_on status=$st_on vbus=$vb_on sw=$sw_on" >> "$OUT"
+		echo "TEST restored prop=$mp ibat=$ib_bk status=$(cat $B/status 2>/dev/null) sw=$(cat "$swpath" 2>/dev/null)" >> "$OUT"
+		verdict=NO_EFFECT
+		if [ "$ib_off" -ge -120 ] && [ "$ib_off" -le 120 ] && [ "$ib_on" -lt -150 ]; then verdict=TRUE_BYPASS; fi
+		restore=0
+		[ "$ib_bk" -le 120 ] && restore=1
+		echo "TEST result verdict=$verdict restore_ok=$restore" >> "$OUT"
+		rm -rf "$TMP" 2>/dev/null
+		emit_adapt 1 "$swpath" "$verdict" 0 1
+		echo "$OUT"
+		exit 0
+	fi
+
+	# 模块未运行（陌生机型常见）：对候选节点做受控写测试，trap 保证写回原值
+	tried=0
+	best=""
+	bestv=""
+	for f in $(switch_candidates); do
+		[ "$tried" -ge 3 ] && break
+		orig=$(cat "$f" 2>/dev/null | tr -d '\n' | head -c 4)
+		case "$orig" in 0|1) ;; *) continue ;; esac
+		tried=$((tried + 1))
+		P_SW=$f
+		P_ORIG=$orig
+		echo "TEST $f begin orig=$orig" >> "$OUT"
+		if [ "$orig" = "0" ]; then
+			echo 1 > "$f" 2>/dev/null
+			sleep 2
+		fi
+		echo 0 > "$f" 2>/dev/null
+		sleep 3
+		ibo=$(num "$(cat $B/current_now 2>/dev/null)")
+		sto=$(cat $B/status 2>/dev/null)
+		ono=$(cat $U/online 2>/dev/null)
+		vbo=$(cat $U/voltage_now 2>/dev/null)
+		echo "$orig" > "$f" 2>/dev/null
+		P_SW=""
+		sleep 2
+		rv=$(cat "$f" 2>/dev/null | tr -d '\n' | head -c 4)
+		ibr=$(num "$(cat $B/current_now 2>/dev/null)")
+		verdict=NO_EFFECT
+		if [ "$ono" = "0" ]; then
+			verdict=INPUT_CUT
+		elif [ "$ibo" -ge -120 ] && [ "$ibo" -le 120 ]; then
+			verdict=TRUE_BYPASS
+		elif [ "$ibo" -lt -200 ]; then
+			verdict=PARTIAL_LIMIT
+		fi
+		restore=0
+		[ "$rv" = "$orig" ] && restore=1
+		echo "TEST $f off_ibat=$ibo off_status=$sto off_online=$ono off_vbus=$vbo verdict=$verdict restore_value=$rv restore_ok=$restore" >> "$OUT"
+		if [ "$verdict" = "TRUE_BYPASS" ] && [ "$restore" = "1" ]; then
+			best=$f
+			bestv=TRUE_BYPASS
+			break
+		fi
+		if [ -z "$best" ] && [ "$verdict" != "NO_EFFECT" ]; then
+			best=$f
+			bestv=$verdict
+		fi
+		[ "$verdict" = "INPUT_CUT" ] && break
+	done
+	restore_all
+	rm -rf "$TMP" 2>/dev/null
+	echo "TEST done tried=$tried best=${best:-none} verdict=${bestv:-none}" >> "$OUT"
+	if [ -n "$best" ]; then
+		emit_adapt 1 "$best" "$bestv" 0 1
+	else
+		emit_adapt 0 "$swpath" not_verified 0 1
+	fi
+	echo "$OUT"
+	exit 0
+fi
+
+# ---------------- base：记录基线 ----------------
 if [ "$MODE" = "base" ]; then
 	: > "$BASEFILE"
 	{
@@ -68,6 +269,7 @@ if [ "$MODE" = "base" ]; then
 	exit 0
 fi
 
+# ---------------- after：对比 + 清单 ----------------
 log() { echo "$@" >> "$OUT"; }
 : > "$OUT"
 
@@ -82,7 +284,7 @@ log "== baseline =="
 if [ -f "$BASEFILE" ]; then
 	sed -n '1,6p' "$BASEFILE" >> "$OUT"
 else
-	log "WARN 缺少基线文件（未先执行 base 模式），以下对比可能不完整"
+	log "WARN 缺少基线文件（未先执行 base 模式）"
 fi
 
 log "== diff =="
@@ -95,7 +297,10 @@ while read -r p; do
 	av=$(cat "$p" 2>/dev/null | tr -d '\n' | head -c 40)
 	tag=NODE
 	case "$p" in
-		*charging_enable*|*charge_enable*|*input_suspend*|*charge_disable*|*stop_charge*|*mmi_charging*|*online*|*status*|*real_type*|*fast_chg_type*|*protocol_type*) tag=SWITCH ;;
+		*charging_enable*|*charge_enable*|*input_suspend*|*charge_disable*|*stop_charge*|*mmi_charging*) tag=SWITCH ;;
+	esac
+	case "$p" in
+		*online*|*status*|*real_type*|*fast_chg_type*|*protocol_type*|*usb/type*) tag=PROTO ;;
 	esac
 	if [ -z "$bv" ]; then
 		log "$tag NEW $p=$av"
@@ -141,14 +346,8 @@ for d in /sys/class/oplus_chg/*; do
 done
 
 log "== switch_candidates =="
-for d in /sys/class/power_supply/*; do
-	for f in "$d"/*; do
-		bn=$(basename "$f" 2>/dev/null)
-		case "$bn" in
-			*charging_enable*|*charge_enable*|*input_suspend*|*charge_disable*|*stop_charge*|*batt_slate*|*store_mode*|*mmi_charging*)
-				log "$(ls -l "$f" 2>/dev/null | cut -c1-10) $f=$(cat "$f" 2>/dev/null | head -c 24)" ;;
-		esac
-	done
+for f in $(switch_candidates); do
+	log "$(ls -l "$f" 2>/dev/null | cut -c1-10) $f=$(cat "$f" 2>/dev/null | head -c 24)"
 done
 find /sys/devices -maxdepth 10 \( -name '*charging_enable*' -o -name '*charge_enable*' -o -name '*input_suspend*' -o -name '*charge_disable*' -o -name '*stop_charge*' -o -name '*batt_slate*' -o -name '*store_mode*' -o -name '*mmi_charging*' \) 2>/dev/null | while read f; do
 	[ -f "$f" ] && log "$(ls -l "$f" 2>/dev/null | cut -c1-10) $f=$(cat "$f" 2>/dev/null | head -c 24)"
@@ -178,6 +377,8 @@ for z in /sys/class/thermal/thermal_zone*; do
 	fi
 	case "$t" in *usr|cpu*) log "$(basename $z) $t=$v";; esac
 done
+
+emit_adapt 0 "$(guess_switch)" untested 0 1
 
 log "== end =="
 echo "$OUT"

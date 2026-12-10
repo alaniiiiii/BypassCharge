@@ -137,6 +137,8 @@ pre{max-height:250px;overflow:auto;background:var(--bg);border-radius:10px;paddi
   <pre id="detectLog"></pre>
   <button class="btn" id="btnDetectGo" style="display:none">开始检测</button>
   <button class="btn" id="btnCopy" style="display:none">复制报告</button>
+  <button class="btn" id="btnProbe" style="display:none">验证开关节点（会短暂停充）</button>
+  <button class="btn" id="btnSkipProbe" style="display:none;background:transparent;color:var(--dim)">跳过验证，仅用只读报告</button>
   <button class="btn" id="btnCancel" style="background:transparent;color:var(--dim)">关闭</button>
 </div>
 
@@ -246,13 +248,17 @@ var detReport='';
 function detStep(t){$('detectStep').textContent=t;}
 var detRunning=false;
 var detTimer=0;
+var probeArmed=false;
 var DET_SH='sh /data/adb/modules/panglu/tools/detect.sh';
 function detReset(){
   detRunning=false;
+  probeArmed=false;
   if(detTimer){clearInterval(detTimer);detTimer=0;}
   busyHide();
   $('btnDetectGo').style.display='none';
   $('btnCopy').style.display='none';
+  $('btnProbe').style.display='none';
+  $('btnSkipProbe').style.display='none';
 }
 function busyShow(t){$('busySub').textContent=t;$('busy').className='busy show';}
 function busyHide(){$('busy').className='busy';}
@@ -296,10 +302,49 @@ function detCollect(){
       detStep('完成，报告已写入 '+path);
       busyHide();
       $('btnCopy').style.display='block';
+      $('btnProbe').textContent='验证开关节点（会短暂停充）';
+      $('btnProbe').style.display='block';
+      $('btnSkipProbe').style.display='block';
       detRunning=false;
     });
   });
 }
+function runProbe(){
+  detRunning=true;
+  probeArmed=false;
+  $('btnProbe').style.display='none';
+  $('btnSkipProbe').style.display='none';
+  detSay('正在验证开关节点…（每次停充约 3 秒，随后立即写回原值）');
+  var guard=setTimeout(function(){ if(detRunning){detAbort('节点自检超时：脚本会自动写回原值，请确认充电是否恢复正常');} },150000);
+  run(DET_SH+' probe').then(function(p){
+    clearTimeout(guard);
+    var path=((p||'').trim().split('\n').pop()||'').trim();
+    run('cat '+path).then(function(txt){
+      detReport=txt||'';
+      $('detectLog').textContent=detReport;
+      detStep('节点自检完成，报告已更新');
+      busyHide();
+      $('btnCopy').style.display='block';
+      detRunning=false;
+    });
+  });
+}
+$('btnProbe').onclick=function(){
+  if(detRunning){return;}
+  if(!probeArmed){
+    probeArmed=true;
+    $('btnProbe').textContent='确认：临时停充并验证（最多 3 次）';
+    detStep('再点一次确认：会临时停充最多 3 次、每次约 3 秒，随后立即写回原值');
+    return;
+  }
+  runProbe();
+};
+$('btnSkipProbe').onclick=function(){
+  probeArmed=false;
+  $('btnProbe').style.display='none';
+  $('btnSkipProbe').style.display='none';
+  detStep('完成（未验证开关节点，报告里的 adapt_switch 为命名推断）');
+};
 $('btnDetect').onclick=function(){
   if(num('online')!==1){
     $('detectPanel').style.display='block';
