@@ -1,18 +1,13 @@
 #!/system/bin/sh
 # 只读检测报告：不写任何节点，仅采集机型/节点/状态信息
-# 用法: detect.sh base|final
-MODE="$1"
+# 用法: detect.sh（建议插着充电线运行一次即可）
 OUT_DIR=/sdcard/Download
 [ -d "$OUT_DIR" ] || OUT_DIR=/data/local/tmp
-if [ "$MODE" = "base" ]; then
-	OUT="$OUT_DIR/panglu_report_base.txt"
-else
-	OUT="$OUT_DIR/panglu_report.txt"
-fi
+OUT="$OUT_DIR/panglu_report.txt"
 : > "$OUT"
 log() { echo "$@" >> "$OUT"; }
 
-log "# panglu detect ($MODE) $(date '+%F %T')"
+log "# panglu detect $(date '+%F %T')"
 log "model=$(getprop ro.product.model) brand=$(getprop ro.product.brand) device=$(getprop ro.product.device)"
 log "rom=$(getprop ro.build.display.id) release=$(getprop ro.build.version.release) sdk=$(getprop ro.build.version.sdk)"
 log "kernel=$(uname -r)"
@@ -84,9 +79,4 @@ for z in /sys/class/thermal/thermal_zone*; do
 done
 
 log "== end =="
-if [ "$MODE" = "final" ] && [ -f "$OUT_DIR/panglu_report_base.txt" ]; then
-	echo "" >> "$OUT"
-	echo "===== base (未插线基线) =====" >> "$OUT"
-	cat "$OUT_DIR/panglu_report_base.txt" >> "$OUT"
-fi
 echo "$OUT"

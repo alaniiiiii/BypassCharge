@@ -109,13 +109,13 @@ pre{max-height:250px;overflow:auto;background:var(--bg);border-radius:10px;paddi
       Redmi K20 Pro · MIUI 14（3.7 fix）<br>
       一加 11 · ColorOS 15.0.0.860
     </div>
-    <div class="note" style="margin-top:8px;color:var(--dim)">其他机型可点下方「机型检测」生成报告</div>
+    <div class="note" style="margin-top:8px;color:var(--dim)">其他机型可点下方「旁路检测」生成报告</div>
   </div>
 </div>
 
 <div class="card">
   <div class="cell" style="border:none">
-    <div><div class="k">机型检测</div><div class="sub">只读采集，引导插线后生成报告</div></div>
+    <div><div class="k">旁路检测</div><div class="sub">建议插着充电线，采集约 15 秒</div></div>
     <button class="btn mini" id="btnDetect">开始</button>
   </div>
 </div>
@@ -217,42 +217,27 @@ function applyThresholds(){
 $('high').addEventListener('change',applyThresholds);
 $('low').addEventListener('change',applyThresholds);
 
-var detTimer=null, detReport='';
+var detReport='';
 function detStep(t){$('detectStep').textContent=t;}
-function detEnd(){ if(detTimer){clearInterval(detTimer);detTimer=null;} }
 $('btnDetect').onclick=function(){
   $('detectPanel').style.display='block';
   $('detectLog').textContent='';
   detReport='';
-  detStep('正在采集基线（只读）…');
-  run('sh /data/adb/modules/panglu/tools/detect.sh base').then(function(){
-    detStep('请插入充电线…');
-    detTimer=setInterval(function(){
-      run('cat /sys/class/power_supply/usb/online 2>/dev/null').then(function(o){
-        if(parseInt(o)===1){
-          detEnd();
-          detStep('已插线，等待协议稳定…');
-          setTimeout(function(){
-            detStep('正在生成报告…');
-            run('sh /data/adb/modules/panglu/tools/detect.sh final').then(function(p){
-              var path=((p||'').trim().split('\n').pop()||'').trim();
-              run('cat '+path).then(function(txt){
-                detReport=txt||'';
-                $('detectLog').textContent=detReport;
-                detStep('完成，报告已写入 '+path);
-              });
-            });
-          },3000);
-        }
-      });
-    },1000);
+  detStep('正在采集（约 15 秒，只读）…');
+  run('sh /data/adb/modules/panglu/tools/detect.sh').then(function(p){
+    var path=((p||'').trim().split('\n').pop()||'').trim();
+    run('cat '+path).then(function(txt){
+      detReport=txt||'';
+      $('detectLog').textContent=detReport;
+      detStep('完成，报告已写入 '+path);
+    });
   });
 };
 $('btnCopy').onclick=function(){
   if(!detReport){return;}
   try{navigator.clipboard.writeText(detReport);detStep('已复制到剪贴板');}catch(e){detStep('复制失败，请直接发文件');}
 };
-$('btnCancel').onclick=function(){detEnd();$('detectPanel').style.display='none';};
+$('btnCancel').onclick=function(){$('detectPanel').style.display='none';};
 function openUrl(u){run('am start -a android.intent.action.VIEW -d "'+u+'" >/dev/null 2>&1');}
 $('btnHome').onclick=function(){openUrl('https://github.com/alaniiiiii/BypassCharge');};
 $('btnIssue').onclick=function(){openUrl('https://github.com/alaniiiiii/BypassCharge/issues');};
