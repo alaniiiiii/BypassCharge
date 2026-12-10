@@ -1,6 +1,6 @@
 id=panglu
 name=旁路充电
-version=59
-versionCode=59
+version=60
+versionCode=60
 author=alanii
 description=多机型 9V 真旁路；WebUI 开关旁路/设置电量区间（恢复下限最低 65%）/显示电池与 CPU 温度
