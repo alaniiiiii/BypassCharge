@@ -53,15 +53,14 @@ kick_9v()
 {
 	NOW=`date +%s`
 	case "$NOW" in ''|*[!0-9]*) NOW=0 ;; esac
-	[ $((NOW - KICK_LAST)) -lt 10 ] && return
+	[ $((NOW - KICK_LAST)) -lt 300 ] && return
 	KICK_LAST=$NOW
 	force_9v
-	# 高通 PD 机型：合同一旦固定 5V，软件层无法重新协商（limit/ce/apsd/role 实测均无效），
-	# 断充重握手只会白充一段电，直接返回；恢复 9V 只能拔插充电线
-	[ -w "$VOLT_MAX_LIMIT" ] && return
+	# 断充重握手：充 1 最多 12 秒等电压升到 8V 以上再切回旁路
+	# 5V 固定合同单次无法恢复时，5 分钟内不再重试，避免反复白充
 	echo "1" > $MMI_CHG_FILE
 	w=0
-	while [ $w -lt 40 ]; do
+	while [ $w -lt 12 ]; do
 		sleep 1
 		read KICKV < $VOLT_NOW 2>/dev/null
 		case "$KICKV" in ''|*[!0-9]*) KICKV=0 ;; esac
@@ -69,6 +68,7 @@ kick_9v()
 		w=$((w+1))
 	done
 	echo "0" > $MMI_CHG_FILE
+	[ "$w" -ge 12 ] && echo "kick: still $KICKV V, wait 300s" >> $MODDIR/service.log
 }
 bypass_tick()
 {
@@ -352,6 +352,16 @@ while true; do
 	if is_plugged; then
 		force_9v
 		echo "1" > $MMI_CHG_FILE
+		# 插上后先给 PD 最多 12 秒把合同升到 9V，再进入旁路逻辑；
+		# 否则充上就断，PD 常停在 5V 固定档，之后只能靠重启恢复
+		w=0
+		while [ $w -lt 12 ]; do
+			read GV < $VOLT_NOW 2>/dev/null
+			case "$GV" in ''|*[!0-9]*) GV=0 ;; esac
+			[ "$GV" -ge 8000000 ] && break
+			sleep 1
+			w=$((w+1))
+		done
 		[ "$(getprop suto.powered_on_performance_enhancements)" ==  "Y" ] && performance_mode
 		BYPASS_STATE=""
 		i=1

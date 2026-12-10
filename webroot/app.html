@@ -197,7 +197,7 @@ function run(cmd){
     }catch(e){res('');}
   });
 }
-var PAGE_VER='61';
+var PAGE_VER='62';
 function plog(s){run('echo '+String(s).replace(/ /g,'_')+' >> /sdcard/Download/panglu_probe.log');}
 function setText(id,t){var e=$(id);if(e){e.textContent=t;}}
 window.onerror=function(m,src,line){plog('js_error_L'+(line||0)+'_'+String(m).replace(/ /g,'_'));};
