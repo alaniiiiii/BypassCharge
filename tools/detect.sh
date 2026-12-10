@@ -18,7 +18,9 @@ U=/sys/class/power_supply/usb
 B=/sys/class/power_supply/battery
 log "== state =="
 log "usb_online=$(cat $U/online 2>/dev/null) vbus=$(cat $U/voltage_now 2>/dev/null) vin=$(cat $U/input_current_now 2>/dev/null) real_type=$(cat $U/real_type 2>/dev/null) pd_active=$(cat $U/pd_active 2>/dev/null) pd_vmax=$(cat $U/pd_voltage_max 2>/dev/null) qc_type=$(cat $U/quick_charge_type 2>/dev/null) vmax_limit=$(cat $U/voltage_max_limit 2>/dev/null)"
-log "fast_chg_type=$(cat /sys/class/oplus_chg/usb/fast_chg_type 2>/dev/null) protocol_type=$(cat /sys/class/oplus_chg/common/protocol_type 2>/dev/null) charge_technology=$(cat /sys/class/oplus_chg/battery/charge_technology 2>/dev/null) adapter_power=$(cat /sys/class/oplus_chg/common/adapter_power 2>/dev/null)"
+if [ -f /sys/class/oplus_chg/usb/fast_chg_type ]; then
+	log "fast_chg_type=$(cat /sys/class/oplus_chg/usb/fast_chg_type 2>/dev/null) protocol_type=$(cat /sys/class/oplus_chg/common/protocol_type 2>/dev/null) charge_technology=$(cat /sys/class/oplus_chg/battery/charge_technology 2>/dev/null) adapter_power=$(cat /sys/class/oplus_chg/common/adapter_power 2>/dev/null)"
+fi
 log "bat_status=$(cat $B/status 2>/dev/null) bat_cur=$(cat $B/current_now 2>/dev/null) cap=$(cat $B/capacity 2>/dev/null) temp=$(cat $B/temp 2>/dev/null) vbat=$(cat $B/voltage_now 2>/dev/null)"
 log "ce=$(cat $B/charging_enabled 2>/dev/null) input_suspend=$(cat $B/input_suspend 2>/dev/null) mmi=$(cat /sys/class/oplus_chg/battery/mmi_charging_enable 2>/dev/null)"
 
