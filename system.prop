@@ -1,0 +1,19 @@
+# 旁路充电总开关（可用终端输入命令setprop suto.bypass_charge N临时关闭旁路充电，临时恢复则N改为Y）
+suto.bypass_charge=Y
+
+# 启动旁路充电电量（若将下面数值改为50则表示剩余电量大于50%再启用旁路充电，小于50%则不启用旁路充电，若为0则不限制）
+suto.start_bypass_charge_battery_capacity=0
+
+# 通电性能增强功能（Y表示启用）
+suto.powered_on_performance_enhancements=Y
+
+# 是否只在屏幕亮起时启用旁路充电（N表示灭屏/后台挂机时依然保持旁路充电）
+suto.screen_on_bypass_charge=N
+
+# 9V 优先：电量低于上限时保持充电（只有充电状态才有 9V 高电压），
+# 达到上限切旁路（5V），掉到下限重新充电。上下限之间形成充放循环。
+suto.bypass_charge_battery_low=65
+suto.bypass_charge_battery_high=75
+
+# 这条表示旁路充电时给电池充入的电流（0表示电池不供电，例如充入5w则改为1000000，这里使用的单位为μA）
+suto.bypass_charge_current=0
