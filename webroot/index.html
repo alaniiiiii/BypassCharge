@@ -159,7 +159,8 @@ function buildCmd(){
 }
 var D={};
 function num(k){var n=parseInt(D[k]);return isNaN(n)?0:n}
-function PMAP(f){var m={0:'无快充',1:'DCP 5V/2A 标准慢充',2:'SDP 电脑USB',3:'CDP 快充',4:'QC 9V/18W 高通快充',5:'PD 快充',6:'PPS 快充',7:'VOOC 闪充',8:'USB-C 快充',71:'SVOOC 120W 超级闪充'};return m[f]!==undefined?m[f]:('快充类型代码 '+f)}
+function QMAP(f){var m={0:'无快充',1:'DCP 5V/2A 标准慢充',2:'SDP 电脑USB',3:'CDP 快充',4:'QC 9V/18W 高通快充',5:'PD 快充',6:'PPS 快充',7:'VOOC 闪充',8:'USB-C 快充',71:'SVOOC 120W 超级闪充'};return m[f]!==undefined?m[f]:('快充类型代码 '+f)}
+function OMAP(f){var m={0:'普通充电',1:'VOOC 闪充',2:'SUPERVOOC 超级闪充',3:'PD 快充',4:'QC 快充',5:'PPS 快充',6:'UFCS 融合快充'};return m[f]!==undefined?m[f]:('快充类型码 '+f)}
 function tipShow(msg,cls){$('tip').innerHTML=msg;$('tip').className='tip show '+cls;}
 function tipHide(){$('tip').className='tip';}
 function tick(){
@@ -187,7 +188,7 @@ function tick(){
       if(D.mode==='pd'){
         var rn=(D.rt||'').indexOf('PD')>=0?'PD 快充':(D.rt==='USB_DCP'?'DCP 慢充':(D.rt==='USB_CDP'?'CDP 快充':(D.rt||'未识别')));
         proto=rn+' · '+(V>=7.5?'9V':'5V');
-      }else{proto=PMAP(QC);}
+      }else{proto=OMAP(QC)+' · '+(V>=7.5?'9V':'5V');}
       if(V<6){tipShow('当前是固定 5V 档，软件层已无法再升压；拔插一次充电线即可恢复 9V','warn');}
       else if(V<7.5){tipShow('当前 5V 档，适配器未升到 9V，可拔插一次再观察','warn');}
       else{tipHide();}
