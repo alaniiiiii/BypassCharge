@@ -91,7 +91,7 @@ done
 # 8. 后台脚本
 RUN=0
 for p in /proc/[0-9]*; do
-	c=$(tr '\0' ' ' < "$p/cmdline" 2>/dev/null)
+	c=$(cat "$p/cmdline" 2>/dev/null | tr '\0' ' ')
 	case "$c" in *Bypass_Charge.sh*) RUN=1; break ;; esac
 done
 if [ "$RUN" = 1 ]; then

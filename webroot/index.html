@@ -9,6 +9,7 @@
 <title>旁路充电</title>
 </head>
 <body style="margin:0;background:#f2f2f7">
+<div style="font:14px -apple-system,BlinkMacSystemFont,sans-serif;padding:24px;color:#8e8e93">正在加载…</div>
 <script>
 (function(){
   function fail(msg){
@@ -16,15 +17,20 @@
   }
   try{
     var x=new XMLHttpRequest();
-    x.open('GET','app.html?t='+Date.now(),false);
+    /* 异步：避免同步 XHR 阻塞渲染导致长时间白屏 */
+    x.open('GET','app.html?t='+Date.now(),true);
+    x.onload=function(){
+      if((x.status===200||x.status===0)&&x.responseText&&x.responseText.length>200){
+        document.open();
+        document.write(x.responseText);
+        document.close();
+      }else{
+        fail('WebUI 资源加载失败（status '+x.status+'），请关闭后重试。');
+      }
+    };
+    x.onerror=function(){fail('WebUI 资源加载异常，请关闭后重试。');};
+    x.ontimeout=function(){fail('WebUI 资源加载超时，请关闭后重试。');};
     x.send(null);
-    if((x.status===200||x.status===0)&&x.responseText&&x.responseText.length>200){
-      document.open();
-      document.write(x.responseText);
-      document.close();
-    }else{
-      fail('WebUI 资源加载失败（status '+x.status+'），请关闭后重试。');
-    }
   }catch(e){
     fail('WebUI 资源加载异常：'+e);
   }
