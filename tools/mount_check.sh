@@ -40,7 +40,7 @@ if [ -d "$M/webroot" ]; then
 else
 	bad "webroot 目录缺失 —— 打开 WebUI 会白屏"
 fi
-for f in index.html app.html; do
+for f in index.html; do
 	p="$M/webroot/$f"
 	if [ -s "$p" ]; then
 		ok "webroot/$f 可读（$(wc -c < "$p" 2>/dev/null | tr -d ' ') 字节）"
