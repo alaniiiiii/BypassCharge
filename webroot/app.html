@@ -104,6 +104,20 @@ pre{max-height:250px;overflow:auto;background:var(--bg);border-radius:10px;paddi
   </div>
 </div>
 
+<div class="card">
+  <div class="cell" style="border:none">
+    <div>
+      <div class="k">诊断报告</div>
+      <div class="sub" id="diagSub">只读收集版本/日志/自检/节点，用于反馈问题</div>
+    </div>
+    <button class="btn mini" id="btnDiag">生成</button>
+  </div>
+  <div id="diagBody" style="display:none;padding-bottom:14px">
+    <pre id="diagLog"></pre>
+    <button class="btn" id="btnDiagCopy">复制报告</button>
+  </div>
+</div>
+
 <div class="card hero">
   <div class="state" id="state">…</div>
   <div class="proto" id="proto">—</div>
@@ -262,7 +276,7 @@ function run(cmd,ms){
     return execOnce(m,cmd,t);
   });
 }
-var PAGE_VER='66';
+var PAGE_VER='67';
 function plog(s){run('echo '+String(s).replace(/ /g,'_')+' >> /sdcard/Download/panglu_probe.log');}
 function setText(id,t){var e=$(id);if(e){e.textContent=t;}}
 window.onerror=function(m,src,line){plog('js_error_L'+(line||0)+'_'+String(m).replace(/ /g,'_'));};
@@ -327,10 +341,58 @@ $('btnMntCopy').onclick=function(){
   copyText(MNT_LOG,function(ok){setText('mntSub',ok?'日志已复制':'复制失败，请长按日志手动选择');});
 };
 mntRun();
+
+/* ===== 诊断报告（tools/diag.sh 只读收集） ===== */
+var DIAG_LOG='';
+function diagFail(msg){
+  DIAG_LOG='### 诊断失败\n\n'+msg;
+  $('diagLog').textContent=DIAG_LOG;
+  $('diagBody').style.display='block';
+  setText('diagSub','诊断失败，可复制此信息反馈');
+  plog('diag_fail_'+msg.replace(/[^A-Za-z0-9]/g,'_').slice(0,40));
+}
+$('btnDiag').onclick=function(){
+  if(!window.ksu||!ksu.exec){
+    diagFail('ksu.exec 不可用：当前页面拿不到 shell 桥接。\n常见原因：\n1. 用本机浏览器直接打开（必须从管理器里的“模块 WebUI”入口进入）\n2. WebUI 服务没起来，或模块已被禁用');
+    return;
+  }
+  setText('diagSub','正在收集…（约 10 秒）');
+  $('diagBody').style.display='none';
+  run('sh /data/adb/modules/panglu/tools/diag.sh',60000).then(function(p){
+    var path=((p||'').trim().split('\n').pop()||'').trim();
+    if(!path||path.indexOf('/data/local/tmp/')!==0){
+      diagFail('diag.sh 无有效输出（返回：'+((p||'空').slice(0,80))+'）——脚本可能缺失或不可执行');
+      return;
+    }
+    run('cat '+path).then(function(txt){
+      txt=(txt||'').replace(/\r/g,'').trim();
+      if(!txt){diagFail('报告文件为空（'+path+'）');return;}
+      DIAG_LOG='--- WebUI 环境 ---\n页面版本: v'+PAGE_VER+'\n执行通道: '+(EXEC_MODE||'unknown')+'\n\n'+txt;
+      $('diagLog').textContent=DIAG_LOG;
+      $('diagBody').style.display='block';
+      setText('diagSub','报告已生成，可直接复制反馈');
+      plog('diag_done');
+    });
+  });
+};
+$('btnDiagCopy').onclick=function(){
+  if(!DIAG_LOG){return;}
+  copyText(DIAG_LOG,function(ok){setText('diagSub',ok?'报告已复制':'复制失败，请长按日志手动选择');});
+};
+
 run('cat /data/adb/modules/panglu/module.prop').then(function(t){
   var dv=((t||'').match(/version=(\d+)/)||[])[1]||'';
   var e=$('ver');
-  if(!dv){e.textContent='页面 v'+PAGE_VER+'（未读到磁盘版本）';return;}
+  if(!dv){
+    var why;
+    if(!window.ksu||!ksu.exec){why='浏览器直接打开，无 exec 通道——请从管理器里的“模块 WebUI”入口进入';}
+    else if(EXEC_MODE==='none'){why='exec 通道探测失败——宿主桥接不可用';}
+    else if(!(t||'').trim()){why='exec 可用但读不到 module.prop——模块目录不可读或被挂载隔离（可点下方「诊断报告」确认）';}
+    else{why='module.prop 里没有版本字段（原始输出 '+(t||'').trim().length+' 字节）';}
+    e.textContent='页面 v'+PAGE_VER+'（未读到磁盘版本：'+why+'）';
+    e.className='ver bad';
+    return;
+  }
   if(dv!==PAGE_VER){
     e.textContent='页面 v'+PAGE_VER+' / 磁盘 v'+dv+'：页面是旧缓存，请关闭 WebUI 重新打开';
     e.className='ver bad';
