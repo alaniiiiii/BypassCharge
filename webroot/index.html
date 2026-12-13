@@ -237,14 +237,15 @@ function execOnce(mode,cmd,ms){
     var fin=function(v){if(!done){done=true;res(v);}};
     var timer=setTimeout(function(){fin('');},ms||15000);
     try{
-      if(mode==='callback'){
+      if(mode==='callback'||mode==='callback2'){
+        /* KsuWebUI 文档要求 options 为 JSON 字符串（v69 采纳 issue #1 验证结果）；对象形式作为部分宿主的兼容回退 */
         var name='__ksu_cb_'+(++EXEC_SEQ);
         window[name]=function(a,b){
           clearTimeout(timer);
           try{delete window[name];}catch(e){}
           fin(typeof b==='string'?b:(typeof a==='string'?a:''));
         };
-        ksu.exec(cmd,{},name);
+        ksu.exec(cmd,mode==='callback'?'{}':{},name);
       }else{
         var p=ksu.exec(cmd);
         if(p&&typeof p.then==='function'){
@@ -257,26 +258,43 @@ function execOnce(mode,cmd,ms){
     }catch(e){clearTimeout(timer);fin('');}
   });
 }
+/* 探测顺序：回调式(字符串 options) → 回调式(对象 options) → 同步式 → none
+   KsuWebUI 1.0(34) 实测：sync 对简单 echo 假通过（探针过但数据命令只回 8 字符），回调式可靠（issue #1） */
+var EXEC_BAD={};
 function execDetect(){
-  var probe='echo __ksu_probe_8848__';
-  return execOnce('sync',probe,6000).then(function(a){
-    if((a||'').indexOf('8848')>=0){EXEC_MODE='sync';return 'sync';}
-    return execOnce('callback',probe,6000).then(function(b){
-      if((b||'').indexOf('8848')>=0){EXEC_MODE='callback';return 'callback';}
-      EXEC_MODE='none';return 'none';
+  var probeCb='echo __ksu_probe_8848__';
+  var probeSync='X=$(echo 88); echo __ksu_probe_${X}48__';
+  var order=[['callback',probeCb],['callback2',probeCb],['sync',probeSync]];
+  var chain=Promise.resolve('none');
+  order.forEach(function(it){
+    chain=chain.then(function(m){
+      if(m!=='none'||EXEC_BAD[it[0]]){return m;}
+      return execOnce(it[0],it[1],6000).then(function(r){
+        if((r||'').indexOf('8848')>=0){return it[0];}
+        EXEC_BAD[it[0]]=1;
+        return 'none';
+      });
     });
   });
+  return chain.then(function(m){return m;});
 }
 function run(cmd,ms){
   if(!window.ksu||!ksu.exec){return Promise.resolve('');}
-  if(!EXEC_READY){EXEC_READY=execDetect();}
+  if(!EXEC_READY){
+    /* EXEC_MODE 赋值与日志必须在 EXEC_READY 赋值完成后（setTimeout 0），否则 plog→run 会递归重入探测链（v69 修复） */
+    EXEC_READY=execDetect().then(function(m){
+      EXEC_MODE=m;
+      setTimeout(function(){try{plog('exec_mode_'+m);}catch(e){}},0);
+      return m;
+    });
+  }
   return EXEC_READY.then(function(m){
     if(m==='none'){return '';}
     var t=ms||(/detect\.sh|mount_check\.sh|diag\.sh/.test(cmd)?180000:15000);
     return execOnce(m,cmd,t);
   });
 }
-var PAGE_VER='68';
+var PAGE_VER='69';
 function plog(s){run('echo '+String(s).replace(/ /g,'_')+' >> /sdcard/Download/panglu_probe.log');}
 function setText(id,t){var e=$(id);if(e){e.textContent=t;}}
 window.onerror=function(m,src,line){plog('js_error_L'+(line||0)+'_'+String(m).replace(/ /g,'_'));};
@@ -427,6 +445,13 @@ function tipShow(msg,cls){$('tip').innerHTML=msg;$('tip').className='tip show '+
 function tipHide(){$('tip').className='tip';}
 function tick(){
   run(buildCmd()).then(function(out){
+    out=(out||'');
+    /* 通道兜底：正常输出必含 online=；短且无 online= 说明当前通道假通过（如 KsuWebUI sync），标记坏并重新探测（v69） */
+    if(out.indexOf('online=')<0&&out.replace(/\s/g,'').length<16){
+      if(EXEC_MODE&&EXEC_MODE!=='none'){EXEC_BAD[EXEC_MODE]=1;try{plog('exec_fallback_from_'+EXEC_MODE);}catch(e){}}
+      EXEC_READY=null;EXEC_MODE='';
+      return;
+    }
     D={}; var temps=[], ctMode=false;
     (out||'').trim().split('\n').forEach(function(l){
       l=l.trim(); if(!l){return;}
