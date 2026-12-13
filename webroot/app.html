@@ -77,12 +77,32 @@ pre{max-height:250px;overflow:auto;background:var(--bg);border-radius:10px;paddi
 .busyNote{font-size:11px;color:var(--dim);margin-top:12px}
 .confirmTitle{font-size:17px;font-weight:600}
 .confirmText{font-size:13px;color:var(--dim);margin-top:8px;line-height:1.6;text-align:left}
+.pill{flex:none;font-size:12px;font-weight:600;padding:5px 11px;border-radius:20px;
+  background:var(--track);color:var(--dim);white-space:nowrap}
+.pill.ok{background:rgba(52,199,89,.15);color:var(--green)}
+.pill.bad{background:rgba(255,59,48,.12);color:var(--red)}
+.pill.run{background:rgba(0,122,255,.12);color:var(--blue)}
 </style>
 </head>
 <body>
 <div class="title">旁路充电</div>
 <div class="ver" id="ver">v…</div>
 <div class="tip" id="tip"></div>
+
+<div class="card">
+  <div class="cell">
+    <div>
+      <div class="k">运行环境自检</div>
+      <div class="sub" id="mntSub">检测模块目录与挂载状态…</div>
+    </div>
+    <div class="pill" id="mntPill">检测中</div>
+  </div>
+  <div id="mntBody" style="display:none;padding-bottom:14px">
+    <pre id="mntLog"></pre>
+    <button class="btn" id="btnMntCopy">复制失败日志</button>
+    <button class="btn" id="btnMntRetry" style="background:transparent;color:var(--dim)">重新检测</button>
+  </div>
+</div>
 
 <div class="card hero">
   <div class="state" id="state">…</div>
@@ -187,21 +207,126 @@ pre{max-height:250px;overflow:auto;background:var(--bg);border-radius:10px;paddi
 </div>
 <script>
 var $=function(id){return document.getElementById(id)};
-function run(cmd){
+/* 执行通道自动探测：兼容 同步返回 / {stdout} / Promise / 回调式(ksu.exec(cmd,{},cbName)) */
+var EXEC_MODE='';
+var EXEC_READY=null;
+var EXEC_SEQ=0;
+function execNorm(r){
+  if(r===undefined||r===null){return '';}
+  if(typeof r==='string'){return r;}
+  if(typeof r.stdout==='string'){return r.stdout;}
+  try{return String(r);}catch(e){return '';}
+}
+function execOnce(mode,cmd,ms){
   return new Promise(function(res){
+    var done=false;
+    var fin=function(v){if(!done){done=true;res(v);}};
+    var timer=setTimeout(function(){fin('');},ms||15000);
     try{
-      if(!window.ksu||!ksu.exec){res('');return;}
-      var p=ksu.exec(cmd);
-      if(p&&p.then){p.then(function(r){res(r&&r.stdout!==undefined?r.stdout:(r||''))}).catch(function(){res('')});}
-      else{res(p||'');}
-    }catch(e){res('');}
+      if(mode==='callback'){
+        var name='__ksu_cb_'+(++EXEC_SEQ);
+        window[name]=function(a,b){
+          clearTimeout(timer);
+          try{delete window[name];}catch(e){}
+          fin(typeof b==='string'?b:(typeof a==='string'?a:''));
+        };
+        ksu.exec(cmd,{},name);
+      }else{
+        var p=ksu.exec(cmd);
+        if(p&&typeof p.then==='function'){
+          p.then(function(r){clearTimeout(timer);fin(execNorm(r));})
+           .catch(function(){clearTimeout(timer);fin('');});
+        }else{
+          clearTimeout(timer);fin(execNorm(p));
+        }
+      }
+    }catch(e){clearTimeout(timer);fin('');}
   });
 }
-var PAGE_VER='62';
+function execDetect(){
+  var probe='echo __ksu_probe_8848__';
+  return execOnce('sync',probe,6000).then(function(a){
+    if((a||'').indexOf('8848')>=0){EXEC_MODE='sync';return 'sync';}
+    return execOnce('callback',probe,6000).then(function(b){
+      if((b||'').indexOf('8848')>=0){EXEC_MODE='callback';return 'callback';}
+      EXEC_MODE='none';return 'none';
+    });
+  });
+}
+function run(cmd,ms){
+  if(!window.ksu||!ksu.exec){return Promise.resolve('');}
+  if(!EXEC_READY){EXEC_READY=execDetect();}
+  return EXEC_READY.then(function(m){
+    if(m==='none'){return '';}
+    var t=ms||(/detect\.sh|mount_check\.sh/.test(cmd)?180000:15000);
+    return execOnce(m,cmd,t);
+  });
+}
+var PAGE_VER='63';
 function plog(s){run('echo '+String(s).replace(/ /g,'_')+' >> /sdcard/Download/panglu_probe.log');}
 function setText(id,t){var e=$(id);if(e){e.textContent=t;}}
 window.onerror=function(m,src,line){plog('js_error_L'+(line||0)+'_'+String(m).replace(/ /g,'_'));};
 plog('page_load_v'+PAGE_VER);
+
+/* ===== 运行环境自检（模块目录 / WebUI 资源 / 挂载 / 节点） ===== */
+var MNT_LOG='';
+function mntPill(cls,txt){var e=$('mntPill');if(e){e.className='pill '+(cls||'');e.textContent=txt;}}
+function copyText(text,done){
+  var fallback=function(){
+    try{
+      var ta=document.createElement('textarea');
+      ta.value=text;ta.style.position='fixed';ta.style.top='0';ta.style.opacity='0';
+      document.body.appendChild(ta);ta.focus();ta.select();
+      var r=document.execCommand('copy');
+      document.body.removeChild(ta);done(r);
+    }catch(e){done(false);}
+  };
+  if(navigator.clipboard&&navigator.clipboard.writeText){
+    navigator.clipboard.writeText(text).then(function(){done(true)}).catch(fallback);
+  }else{fallback();}
+}
+function mntRender(text,fails,okAll){
+  MNT_LOG=text;
+  $('mntLog').textContent=text;
+  if(okAll){
+    mntPill('ok','正常');
+    setText('mntSub','模块目录、WebUI 资源与数据节点均可读');
+    $('mntBody').style.display='none';
+  }else{
+    mntPill('bad',fails?('异常 '+fails+' 项'):'异常');
+    setText('mntSub','存在异常项，可复制日志反馈');
+    $('mntBody').style.display='block';
+  }
+  plog('mnt_check_'+(okAll?'ok':('fail'+(fails||1))));
+}
+function mntFallback(reason){
+  run('echo "### 自检脚本无法执行"; echo "# 原因: '+reason+'"; echo; echo "--- id ---"; id 2>&1; echo "--- 目录 ---"; ls -ld /data/adb/modules /data/adb/modules/panglu 2>&1; echo "--- 模块内容 ---"; ls -la /data/adb/modules/panglu 2>&1 | head -25; echo "--- webroot ---"; ls -la /data/adb/modules/panglu/webroot 2>&1 | head -15; echo "--- 挂载 ---"; mount 2>/dev/null | grep -iE "adb/modules|panglu"; echo "--- 系统 ---"; getprop ro.build.version.release 2>&1; uname -r 2>&1').then(function(t){
+    mntRender('### 判为 FAIL（'+reason+'）\n\n'+(t||''),1,false);
+  });
+}
+function mntRun(){
+  mntPill('run','检测中');
+  setText('mntSub','检测模块目录与挂载状态…');
+  $('mntBody').style.display='none';
+  if(!window.ksu||!ksu.exec){
+    mntRender('### FAIL：ksu.exec 不可用\n\n当前页面拿不到 KernelSU / APatch 的 shell 桥接。\n常见原因：\n1. 用本机浏览器直接打开（必须从管理器里的“模块 WebUI”入口进入）\n2. WebUI 服务没起来，或模块已被禁用\n3. 打开了旧的缓存页面\n\n[FAIL] ksu.exec 不可用',1,false);
+    return;
+  }
+  run('sh /data/adb/modules/panglu/tools/mount_check.sh 2>&1').then(function(t){
+    t=(t||'').replace(/\r/g,'').trim();
+    if(!t){mntFallback('tools/mount_check.sh 无输出（模块目录可能不可读或文件缺失）');return;}
+    var fails=(t.match(/^\[FAIL\]/gm)||[]).length;
+    var okAll=(/RESULT=OK/.test(t)&&fails===0);
+    t += '\n[..] WebUI 执行通道: '+(EXEC_MODE||'unknown');
+    mntRender(t,fails,okAll);
+  });
+}
+$('btnMntRetry').onclick=function(){mntRun();};
+$('btnMntCopy').onclick=function(){
+  if(!MNT_LOG){return;}
+  copyText(MNT_LOG,function(ok){setText('mntSub',ok?'日志已复制':'复制失败，请长按日志手动选择');});
+};
+mntRun();
 run('cat /data/adb/modules/panglu/module.prop').then(function(t){
   var dv=((t||'').match(/version=(\d+)/)||[])[1]||'';
   var e=$('ver');
