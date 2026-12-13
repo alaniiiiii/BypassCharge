@@ -90,9 +90,13 @@ done
 
 # 7.5 PD 画像（家族 / 合同电压 / 重协商能力）
 if [ -r "/sys/class/power_supply/usb/pd_voltage_max" ]; then
+	ONL=$(cat /sys/class/power_supply/usb/online 2>/dev/null)
+	case "$ONL" in ''|*[!0-9]*) ONL=0 ;; esac
 	PDV=$(cat /sys/class/power_supply/usb/pd_voltage_max 2>/dev/null)
 	case "$PDV" in ''|*[!0-9]*) PDV=0 ;; esac
-	if [ "$PDV" -ge 6000000 ]; then
+	if [ "$ONL" != "1" ]; then
+		note "PD 机型 qcom_mmi：当前未插线，合同 ${PDV}µV 属正常（无 PD 会话），插线后由看门狗重协商"
+	elif [ "$PDV" -ge 6000000 ]; then
 		ok "PD 机型 qcom_mmi：合同 ${PDV}µV（高压档正常）"
 	else
 		bad "PD 合同卡低压档（${PDV}µV）—— 高功耗会兜不住，后台脚本会自动重协商"
