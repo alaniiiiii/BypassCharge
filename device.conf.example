@@ -1,0 +1,18 @@
+# 机型画像覆盖（可选）：复制为同目录 device.conf（与 Bypass_Charge.sh 同目录）
+# 并按机型修改后重启模块（或重启手机）生效；仅需覆盖与内置不同的变量。
+#
+# 新增机型通常只需两项：
+#   PDV_NODE     合同电压节点（留空 = 无合同看门狗，走 usb/voltage_now 电压看门狗）
+#   RENEG_STYLE  重协商策略：
+#                  qcom_limit  —— voltage_max_limit 降升跳变触发驱动重请求（高通 smb/schg）
+#                  charge_kick —— 断充重握手（OPPO/一加 voocphy/SVOOC）
+#                  none        —— 仅监控记录，不动作
+#
+# 可覆盖的全部变量：
+# PD_FAMILY=mtk
+# PDV_NODE=/sys/class/power_supply/usb/pd_voltage_max
+# RENEG_STYLE=none
+# PDV_MIN_OK=6000000
+# VLIMIT_TARGET=9000000
+# VOLT_MAX_LIMIT=/sys/class/power_supply/usb/voltage_max_limit
+# MMI_CHG_FILE=/sys/class/power_supply/battery/charging_enabled

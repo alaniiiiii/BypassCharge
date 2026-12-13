@@ -1,5 +1,6 @@
 #!/system/bin/sh
 MODDIR=${0%/*}
+U_PS=/sys/class/power_supply/usb
 # 充电开关节点：OPPO/一加私有节点优先，高通 pmic_glink 机型回退 charging_enabled
 # 两者语义一致：1=正常充电，0=停止充电（适配器直供主板，真旁路）
 if [ -f /sys/class/oplus_chg/battery/mmi_charging_enable ]; then
@@ -9,10 +10,41 @@ elif [ -f /sys/class/power_supply/battery/charging_enabled ]; then
 else
 	MMI_CHG_FILE=""
 fi
-# 高通 smb5 的 PD 电压上限（可写）：写成 9V 才会请求 9V/PPS 档，一加私有驱动没有这个节点
-VOLT_MAX_LIMIT=/sys/class/power_supply/usb/voltage_max_limit
-# 驱动报告的本口电压上限（PD 协商上限），用于判断能否升到 9V 档
-VOLT_MAX=/sys/class/power_supply/usb/voltage_max
+
+# ===================== 机型画像层（profile）=====================
+# 逻辑层（状态机/看门狗）不直接摸节点路径，一律走画像变量与策略调度：
+#   PD_FAMILY      驱动家族标识（日志 / WebUI 自检显示用）
+#   PDV_NODE       合同电压节点；留空 = 该机型无合同节点（看门狗跳过，走电压看门狗）
+#   RENEG_STYLE    重协商策略：qcom_limit（limit 降升跳变）| charge_kick（断充重握手）| none（仅监控）
+#   PDV_MIN_OK     合同电压低于此值（µV）视为卡低压档
+#   VLIMIT_TARGET  重协商目标上限（µV）
+# 新增机型 = 加一个 case 块；或把同名变量写入 $MODDIR/device.conf 覆盖（示例见 device.conf.example）
+PD_FAMILY=generic
+PDV_NODE=""
+RENEG_STYLE=none
+PDV_MIN_OK=6000000
+VLIMIT_TARGET=9000000
+case "$MMI_CHG_FILE" in
+	*/oplus_chg/*)
+		# OPPO/一加 voocphy：无独立合同节点，9V 档位反映在 usb/voltage_now；
+		# 驱动 voltage_max 恒报 5V 不可信（9V 能力恒定）；重协商=断充重握手
+		PD_FAMILY=oplus
+		RENEG_STYLE=charge_kick
+		;;
+	*)
+		if [ -e "$U_PS/pd_voltage_max" ]; then
+			# 高通 smb/schg PD：pd_voltage_max 即合同电压；voltage_max_limit 降升跳变触发重请求
+			PD_FAMILY=qcom_mmi
+			PDV_NODE=$U_PS/pd_voltage_max
+			RENEG_STYLE=qcom_limit
+		fi
+		;;
+esac
+# 用户覆盖：device.conf 存在才加载，同名变量即覆盖内置画像（新机型推荐方式）
+[ -f "$MODDIR/device.conf" ] && . "$MODDIR/device.conf"
+# PD 相关节点（device.conf 同名变量可覆盖）
+VOLT_MAX_LIMIT=$U_PS/voltage_max_limit
+VOLT_MAX=$U_PS/voltage_max
 # 插电检测节点，任意一个为 1 即视为已插电
 PLUG_ONLINE_FILES="/sys/class/power_supply/usb/online /sys/class/power_supply/wireless/online /sys/class/power_supply/ac/online"
 is_plugged()
@@ -38,6 +70,8 @@ BAT_CUR_FILE=/sys/class/power_supply/battery/current_now
 VOLT_NOW=/sys/class/power_supply/usb/voltage_now
 BYPASS_STATE=""
 KICK_LAST=0
+RENEG_LAST=0
+RENEG_FAIL=0
 DRAIN_TICKS=0
 RECOVER_LAST=0
 CHG_LOW_TICKS=0
@@ -48,38 +82,84 @@ TICK_N=0
 # 高通 PD 机型：先把 voltage_max_limit 压到 9V，否则默认会一直停在 5V 档
 # 本口能否协商到 8V 以上（9V/PPS 高档）
 # 7V PPS / 5V 固定档机型（如 K20 Pro）既等不到升档，断充重握手也只会白充
+# 本口能否协商到 8V 以上（9V/PPS 高档）；按画像家族判断
 can_9v()
 {
-	# OPPO/一加私有充电节点机型：支持 9V/PPS 升档；
-	# 该驱动的 voltage_max 不会随协商更新（常报 5V），不能据此判断
-	case "$MMI_CHG_FILE" in
-		*/oplus_chg/*) return 0 ;;
+	case "$PD_FAMILY" in
+		oplus) return 0 ;;
+		qcom_mmi)
+			VM=`cat $VOLT_MAX 2>/dev/null`
+			case "$VM" in ''|*[!0-9]*) VM=0 ;; esac
+			# 读不到上限时按可升压处理，保持旧机型行为
+			[ "$VM" -eq 0 ] && return 0
+			[ "$VM" -ge 8000000 ] && return 0
+			return 1 ;;
+		*) return 0 ;;
 	esac
-	VM=`cat $VOLT_MAX 2>/dev/null`
-	case "$VM" in ''|*[!0-9]*) VM=0 ;; esac
-	# 读不到上限时按可升压处理，保持旧机型行为
-	[ "$VM" -eq 0 ] && return 0
-	[ "$VM" -ge 8000000 ] && return 0
-	return 1
 }
-force_9v()
+# PD 合同卡 5V 时强制重新协商。实测（PM8150B/K20 Pro）：
+# 只在充电态下、且 voltage_max_limit 值真实变化才触发驱动重新请求合同——
+# 恒写 9000000（值不变）无效，只开充电也无效，19:11 插拔后因此永久卡 5V。
+# 做法：先开充 → limit 降再升做一次跳变。60 秒节流，连续 3 次失败本插次放弃，
+# 插拔（外层循环 else 分支）后重置。
+reneg_pd()
 {
-	[ -n "$VOLT_MAX_LIMIT" ] && [ -w "$VOLT_MAX_LIMIT" ] || return
-	[ "$(cat $VOLT_MAX_LIMIT 2>/dev/null)" == "9000000" ] || echo 9000000 > $VOLT_MAX_LIMIT 2>/dev/null
-}
-kick_9v()
-{
+	[ "$RENEG_FAIL" -ge 3 ] && return
 	NOW=`date +%s`
 	case "$NOW" in ''|*[!0-9]*) NOW=0 ;; esac
-	[ $((NOW - KICK_LAST)) -lt 300 ] && return
-	KICK_LAST=$NOW
-	force_9v
-	# 本口升不到 8V，或机型存在可写 voltage_max_limit（合同由驱动锁定）：
-	# 断充重握手只会白充一段电，直接返回（v61 行为，v62 误删导致 5V/7V 档被反复扰动）
+	[ $((NOW - RENEG_LAST)) -lt 60 ] && return
+	RENEG_LAST=$NOW
+	RENEG_FAIL=$((RENEG_FAIL+1))
+	# 实测（PM8150B）：充电稳定约 10 秒后，limit 必须发生真实"降→升"跳变
+	# 才会驱动重新请求合同——恒写同值、只升不降、充电太短均无效（19:11 插拔
+	# 后单次升写即失败，19:25 降→升成功拉回 8.78V）。
+	echo "1" > $MMI_CHG_FILE 2>/dev/null
+	sleep 10
+	echo "$VLIMIT_TARGET" > $VOLT_MAX_LIMIT 2>/dev/null
+	sleep 1
+	PDV=`cat $PDV_NODE 2>/dev/null`
+	case "$PDV" in ''|*[!0-9]*) PDV=0 ;; esac
+	if [ "$PDV" -ge "$PDV_MIN_OK" ]; then
+		echo "$(date '+%m-%d %H:%M:%S') reneg#$RENEG_FAIL ok(up) pdvmax=$PDV" >> $MODDIR/service.log
+		return
+	fi
+	echo 5000000 > $VOLT_MAX_LIMIT 2>/dev/null
+	sleep 2
+	echo "$VLIMIT_TARGET" > $VOLT_MAX_LIMIT 2>/dev/null
+	# 轮询等合同回升（实测升档在 UP 写入后 1 秒内完成）
+	w=0
+	PDV=0
+	while [ $w -lt 8 ]; do
+		sleep 1
+		PDV=`cat $PDV_NODE 2>/dev/null`
+		case "$PDV" in ''|*[!0-9]*) PDV=0 ;; esac
+		[ "$PDV" -ge "$PDV_MIN_OK" ] && break
+		w=$((w+1))
+	done
+	echo "$(date '+%m-%d %H:%M:%S') reneg#$RENEG_FAIL pdvmax=$PDV" >> $MODDIR/service.log
+}
+# 合同看门狗：读 PDV_NODE，卡低压→按策略重协商；正常→清失败计数并保持 limit 目标档
+pd_watchdog()
+{
+	# smb5 类：保持 limit 在目标档（节点缺失/只读则跳过；值不变不写，避免无谓 IO）
+	if [ -n "$VOLT_MAX_LIMIT" ] && [ -w "$VOLT_MAX_LIMIT" ]; then
+		[ "$(cat $VOLT_MAX_LIMIT 2>/dev/null)" == "$VLIMIT_TARGET" ] || echo "$VLIMIT_TARGET" > $VOLT_MAX_LIMIT 2>/dev/null
+	fi
+	# 合同看门狗：只信 PDV_NODE（协商结果）；无该节点的机型跳过，走电压看门狗
+	[ -n "$PDV_NODE" ] || return
+	PDV=`cat $PDV_NODE 2>/dev/null`
+	case "$PDV" in ''|*[!0-9]*) PDV=0 ;; esac
+	if [ "$PDV" -gt 0 ] && [ "$PDV" -lt "$PDV_MIN_OK" ]; then
+		[ "$RENEG_STYLE" != "none" ] && reneg_pd
+	elif [ "$PDV" -ge "$PDV_MIN_OK" ]; then
+		RENEG_FAIL=0
+	fi
+}
+# 断充重握手策略主体（charge_kick，SVOOC/voocphy 机型）
+kick_handshake()
+{
+	# 本口升不到 8V（7V PPS / 5V 固定档）时只会白充一段电，不动作
 	can_9v || return
-	[ -w "$VOLT_MAX_LIMIT" ] && return
-	# 断充重握手：充 1 最多 12 秒等电压升到 8V 以上再切回旁路
-	# 5V 固定合同单次无法恢复时，5 分钟内不再重试，避免反复白充
 	echo "1" > $MMI_CHG_FILE
 	w=0
 	while [ $w -lt 12 ]; do
@@ -92,9 +172,22 @@ kick_9v()
 	echo "0" > $MMI_CHG_FILE
 	[ "$w" -ge 12 ] && echo "kick: still $KICKV V, wait 300s" >> $MODDIR/service.log
 }
+# 重协商调度：所有「拉回高压档」动作的唯一入口，按画像策略分发
+kick_9v()
+{
+	NOW=`date +%s`
+	case "$NOW" in ''|*[!0-9]*) NOW=0 ;; esac
+	[ $((NOW - KICK_LAST)) -lt 300 ] && return
+	KICK_LAST=$NOW
+	case "$RENEG_STYLE" in
+		qcom_limit) reneg_pd ;;
+		charge_kick) kick_handshake ;;
+		*) echo "$(date '+%m-%d %H:%M:%S') reneg: family=$PD_FAMILY 无策略，仅记录" >> $MODDIR/service.log ;;
+	esac
+}
 bypass_tick()
 {
-	force_9v
+	pd_watchdog
 	read CAP < $BAT_CAP_FILE 2>/dev/null
 	case "$CAP" in ''|*[!0-9]*) return ;; esac
 	read VOLT < $VOLT_NOW 2>/dev/null
@@ -130,7 +223,7 @@ bypass_tick()
 	[ -z "$BYPASS_STATE" ] && BYPASS_STATE="charge"
 
 	if [ "$BYPASS_STATE" == "charge" ]; then
-		# 9V 看门狗：充电态电压持续 30 秒低于 7.5V（SVOOC 未握手/掉档）→ 断电 3 秒重握手拉回 9V
+		# 9V 看门狗：充电态电压持续 30 秒低于 7.5V（SVOOC 未握手/掉档）→ 按画像策略拉回 9V
 		# 电池 ≥39.5℃ 时放弃重握手（温度门禁下反复重握手会卡死 voocphy），并带 300 秒冷却
 		CHGV="$VOLT"
 		case "$TEMP" in ''|*[!0-9]*) TEMP=0 ;; esac
@@ -145,9 +238,12 @@ bypass_tick()
 			case "$NOW" in ''|*[!0-9]*) NOW=0 ;; esac
 			if [ $((NOW - CHG_KICK_LAST)) -ge 300 ]; then
 				CHG_KICK_LAST=$NOW
-				echo "0" > $MMI_CHG_FILE
-				sleep 3
-				echo "1" > $MMI_CHG_FILE
+				case "$RENEG_STYLE" in
+					# qcom：充电态直接 limit 跳变重请求合同，无需断充
+					qcom_limit) reneg_pd ;;
+					# oplus/SVOOC：断电 3 秒重握手
+					charge_kick) echo "0" > $MMI_CHG_FILE; sleep 3; echo "1" > $MMI_CHG_FILE ;;
+				esac
 			fi
 		fi
 		charge_start
@@ -368,16 +464,17 @@ bypass_charge()
 set_sys_def_scaling_governor
 check_bypass_charge_support
 [ -z "$MMI_CHG_FILE" ] && exit 1
+echo "$(date '+%m-%d %H:%M:%S') profile: family=$PD_FAMILY reneg=$RENEG_STYLE pdv=${PDV_NODE:-none} limit_target=$VLIMIT_TARGET conf=$([ -f "$MODDIR/device.conf" ] && echo loaded || echo none)" >> $MODDIR/service.log
 while true; do
 	[ -f "$MODDIR/disable" ] && { charge_start; exit 0; }
 	sleep 1
 	if is_plugged; then
-		force_9v
+		# 插上即跑一次合同看门狗：qcom_limit 家族若合同卡 5V，会直接 limit 跳变拉回高压档
+		pd_watchdog
 		echo "1" > $MMI_CHG_FILE
-		# 插上后先给 PD 最多 12 秒把合同升到 9V，再进入旁路逻辑；
-		# 否则充上就断，PD 常停在 5V 固定档，之后只能靠重启恢复。
-		# 本口上限不足 8V（7V PPS / 5V 固定档）时等不到升档，直接进旁路
-		if can_9v; then
+		# 非 qcom_limit 家族：给 PD 最多 12 秒自然升档（升不到 8V 直接进旁路，
+		# 由旁路态电压看门狗兜底）；qcom_limit 已由上面跳变修复，无需傻等
+		if [ "$RENEG_STYLE" != "qcom_limit" ] && can_9v; then
 			w=0
 			while [ $w -lt 12 ]; do
 				read GV < $VOLT_NOW 2>/dev/null
@@ -403,6 +500,9 @@ while true; do
 	else
 		[ "$(getprop suto.powered_on_performance_enhancements)" ==  "Y" ] && balanced_mode
 		charge_start
+		# 拔线后重置 PD 重协商计数：下次插拔允许重新尝试
+		RENEG_FAIL=0
+		RENEG_LAST=0
 		i=1
 		while [ "$i" -gt "0" ]; do
 			sleep 6

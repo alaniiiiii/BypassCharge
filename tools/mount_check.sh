@@ -88,6 +88,26 @@ for p in /sys/class/power_supply/usb/online /sys/class/power_supply/battery/capa
 done
 [ "$SYSOK" = 0 ] && bad "充电/电量节点都读不到 —— 页面数据会全显示 —"
 
+# 7.5 PD 画像（家族 / 合同电压 / 重协商能力）
+if [ -r "/sys/class/power_supply/usb/pd_voltage_max" ]; then
+	PDV=$(cat /sys/class/power_supply/usb/pd_voltage_max 2>/dev/null)
+	case "$PDV" in ''|*[!0-9]*) PDV=0 ;; esac
+	if [ "$PDV" -ge 6000000 ]; then
+		ok "PD 机型 qcom_mmi：合同 ${PDV}µV（高压档正常）"
+	else
+		bad "PD 合同卡低压档（${PDV}µV）—— 高功耗会兜不住，后台脚本会自动重协商"
+	fi
+	if [ -e /sys/class/power_supply/usb/voltage_max_limit ]; then
+		[ -w /sys/class/power_supply/usb/voltage_max_limit ] \
+			&& ok "voltage_max_limit 可写（=$(cat /sys/class/power_supply/usb/voltage_max_limit 2>/dev/null)）—— 支持合同重请求" \
+			|| note "voltage_max_limit 只读 —— 重协商策略不可用"
+	fi
+elif [ -d /sys/class/oplus_chg ]; then
+	ok "PD 机型 oplus（voocphy，无合同节点；9V 档以 usb/voltage_now 反映）"
+else
+	note "未识别 PD 合同节点（generic 家族，仅监控）—— 新机型可写 device.conf 覆盖"
+fi
+
 # 8. 后台脚本
 RUN=0
 for p in /proc/[0-9]*; do
