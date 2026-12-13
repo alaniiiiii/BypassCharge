@@ -11,6 +11,8 @@ else
 fi
 # 高通 smb5 的 PD 电压上限（可写）：写成 9V 才会请求 9V/PPS 档，一加私有驱动没有这个节点
 VOLT_MAX_LIMIT=/sys/class/power_supply/usb/voltage_max_limit
+# 驱动报告的本口电压上限（PD 协商上限），用于判断能否升到 9V 档
+VOLT_MAX=/sys/class/power_supply/usb/voltage_max
 # 插电检测节点，任意一个为 1 即视为已插电
 PLUG_ONLINE_FILES="/sys/class/power_supply/usb/online /sys/class/power_supply/wireless/online /sys/class/power_supply/ac/online"
 is_plugged()
@@ -44,6 +46,22 @@ TICK_N=0
 # 9V 踢眠：充电后重新握手/触发 PD 升档，在电压升到 8V+ 的瞬间切断充电，
 # 适配器合同停在高压档，实现 9V 旁路。参数 1 表示即使已在 6.5V 以上也强制重握手
 # 高通 PD 机型：先把 voltage_max_limit 压到 9V，否则默认会一直停在 5V 档
+# 本口能否协商到 8V 以上（9V/PPS 高档）
+# 7V PPS / 5V 固定档机型（如 K20 Pro）既等不到升档，断充重握手也只会白充
+can_9v()
+{
+	# OPPO/一加私有充电节点机型：支持 9V/PPS 升档；
+	# 该驱动的 voltage_max 不会随协商更新（常报 5V），不能据此判断
+	case "$MMI_CHG_FILE" in
+		*/oplus_chg/*) return 0 ;;
+	esac
+	VM=`cat $VOLT_MAX 2>/dev/null`
+	case "$VM" in ''|*[!0-9]*) VM=0 ;; esac
+	# 读不到上限时按可升压处理，保持旧机型行为
+	[ "$VM" -eq 0 ] && return 0
+	[ "$VM" -ge 8000000 ] && return 0
+	return 1
+}
 force_9v()
 {
 	[ -n "$VOLT_MAX_LIMIT" ] && [ -w "$VOLT_MAX_LIMIT" ] || return
@@ -56,6 +74,10 @@ kick_9v()
 	[ $((NOW - KICK_LAST)) -lt 300 ] && return
 	KICK_LAST=$NOW
 	force_9v
+	# 本口升不到 8V，或机型存在可写 voltage_max_limit（合同由驱动锁定）：
+	# 断充重握手只会白充一段电，直接返回（v61 行为，v62 误删导致 5V/7V 档被反复扰动）
+	can_9v || return
+	[ -w "$VOLT_MAX_LIMIT" ] && return
 	# 断充重握手：充 1 最多 12 秒等电压升到 8V 以上再切回旁路
 	# 5V 固定合同单次无法恢复时，5 分钟内不再重试，避免反复白充
 	echo "1" > $MMI_CHG_FILE
@@ -112,7 +134,7 @@ bypass_tick()
 		# 电池 ≥39.5℃ 时放弃重握手（温度门禁下反复重握手会卡死 voocphy），并带 300 秒冷却
 		CHGV="$VOLT"
 		case "$TEMP" in ''|*[!0-9]*) TEMP=0 ;; esac
-		if [ "$CHGV" -ge 6000000 ] && [ "$CHGV" -lt 7500000 ] && [ "$TEMP" -lt 395 ]; then
+		if can_9v && [ "$CHGV" -ge 6000000 ] && [ "$CHGV" -lt 7500000 ] && [ "$TEMP" -lt 395 ]; then
 			CHG_LOW_TICKS=$((CHG_LOW_TICKS+1))
 		else
 			CHG_LOW_TICKS=0
@@ -353,15 +375,18 @@ while true; do
 		force_9v
 		echo "1" > $MMI_CHG_FILE
 		# 插上后先给 PD 最多 12 秒把合同升到 9V，再进入旁路逻辑；
-		# 否则充上就断，PD 常停在 5V 固定档，之后只能靠重启恢复
-		w=0
-		while [ $w -lt 12 ]; do
-			read GV < $VOLT_NOW 2>/dev/null
-			case "$GV" in ''|*[!0-9]*) GV=0 ;; esac
-			[ "$GV" -ge 8000000 ] && break
-			sleep 1
-			w=$((w+1))
-		done
+		# 否则充上就断，PD 常停在 5V 固定档，之后只能靠重启恢复。
+		# 本口上限不足 8V（7V PPS / 5V 固定档）时等不到升档，直接进旁路
+		if can_9v; then
+			w=0
+			while [ $w -lt 12 ]; do
+				read GV < $VOLT_NOW 2>/dev/null
+				case "$GV" in ''|*[!0-9]*) GV=0 ;; esac
+				[ "$GV" -ge 8000000 ] && break
+				sleep 1
+				w=$((w+1))
+			done
+		fi
 		[ "$(getprop suto.powered_on_performance_enhancements)" ==  "Y" ] && performance_mode
 		BYPASS_STATE=""
 		i=1
