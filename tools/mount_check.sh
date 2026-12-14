@@ -112,6 +112,17 @@ else
 	note "未识别 PD 合同节点（generic 家族，仅监控）—— 新机型可写 device.conf 覆盖"
 fi
 
+# 7.6 固化开关（v71 候选池扫描产物：默认节点被固件忽略时自动找到的可用节点）
+if [ -f "$M/switch.conf" ]; then
+	sn=$(grep -a 'sw_node=' "$M/switch.conf" 2>/dev/null | cut -d= -f2-)
+	so=$(grep -a 'sw_off=' "$M/switch.conf" 2>/dev/null | cut -d= -f2-)
+	if [ -n "$sn" ]; then
+		ok "固化开关 switch.conf：node=$sn off=$so（默认节点失效时扫描所得）"
+	else
+		bad "switch.conf 存在但读不到节点"
+	fi
+fi
+
 # 8. 后台脚本
 RUN=0
 for p in /proc/[0-9]*; do

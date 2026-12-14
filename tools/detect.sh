@@ -13,6 +13,8 @@ U=/sys/class/power_supply/usb
 B=/sys/class/power_supply/battery
 SWF=$B/charging_enabled
 [ -f /sys/class/oplus_chg/battery/mmi_charging_enable ] && SWF=/sys/class/oplus_chg/battery/mmi_charging_enable
+# v71：候选池扫描库——当前节点被固件忽略时自动逐个验证其他节点（issue #3）
+[ -f /data/adb/modules/panglu/tools/scan_switch.sh ] && . /data/adb/modules/panglu/tools/scan_switch.sh
 
 TMP=/data/local/tmp/panglu_n.$$
 mkdir -p "$TMP" 2>/dev/null || TMP=/data/local/tmp
@@ -59,6 +61,8 @@ switch_candidates()
 		done
 	done
 	[ -w /sys/class/oplus_chg/battery/mmi_charging_enable ] && echo /sys/class/oplus_chg/battery/mmi_charging_enable
+	[ -w /sys/class/qcom-battery/restrict_chg ] && echo /sys/class/qcom-battery/restrict_chg
+	[ -w /sys/class/power_supply/battery/charge_control_limit ] && echo /sys/class/power_supply/battery/charge_control_limit
 }
 
 guess_switch()
@@ -267,6 +271,22 @@ if [ "$MODE" = "probe" ]; then
 			[ "$final_sw" = "1" ] && restore=1
 		fi
 		echo "TEST result verdict=$verdict restore_ok=$restore" >> "$OUT"
+		# v71：当前节点被固件忽略（写"停"无效果）→ 自动扫描候选池，命中即固化并重启模块脚本
+		# 注意：扫描前必须停掉模块脚本——其插电循环每秒写回 SWITCH_ON，会干扰候选验证
+		if [ "$verdict" = "STATE_NOT_REACHED" ] || [ "$verdict" = "NO_EFFECT" ] || [ "$verdict" = "INSUFFICIENT_CURRENT" ]; then
+			echo "TEST candidates_scan start base_ibat=$ib_on" >> "$OUT"
+			pkill -f '[B]ypass_Charge.sh' 2>/dev/null
+			sleep 1
+			if scan_switch "$swpath" "$(abs "$ib_on")"; then
+				echo "TEST candidates_scan hit node=$SCAN_FOUND_NODE off=$SCAN_FOUND_OFF on=$SCAN_FOUND_ON" >> "$OUT"
+				emit_adapt 1 "$SCAN_FOUND_NODE" "TRUE_BYPASS" "$SCAN_FOUND_OFF" "$SCAN_FOUND_ON"
+				nohup sh /data/adb/modules/panglu/Bypass_Charge.sh >/dev/null 2>&1 &
+				echo "$OUT"
+				exit 0
+			fi
+			echo "TEST candidates_scan no_effective_node" >> "$OUT"
+			nohup sh /data/adb/modules/panglu/Bypass_Charge.sh >/dev/null 2>&1 &
+		fi
 		rm -rf "$TMP" 2>/dev/null
 		emit_adapt 1 "$swpath" "$verdict" 0 1
 		echo "$OUT"

@@ -42,6 +42,24 @@ case "$MMI_CHG_FILE" in
 esac
 # 用户覆盖：device.conf 存在才加载，同名变量即覆盖内置画像（新机型推荐方式）
 [ -f "$MODDIR/device.conf" ] && . "$MODDIR/device.conf"
+# 候选池扫描库：旁路停充失效时自动降级换节点（v71），device.conf 的 SWITCH_POOL 可覆盖候选
+[ -f "$MODDIR/tools/scan_switch.sh" ] && . "$MODDIR/tools/scan_switch.sh"
+# 停充开关节点：默认家族节点；switch.conf 为扫描固化的有效节点（node/off/on），
+# 固化节点已消失（固件更新）则回退默认，由运行时确认逻辑重新扫描
+SWITCH_NODE=$MMI_CHG_FILE
+SWITCH_OFF=0
+SWITCH_ON=1
+if [ -f "$MODDIR/switch.conf" ]; then
+	sw_node=""; sw_off=""; sw_on=""
+	. "$MODDIR/switch.conf"
+	if [ -n "$sw_node" ] && [ -w "$sw_node" ]; then
+		SWITCH_NODE=$sw_node
+		case "$sw_off" in ''|*[!0-9]*) sw_off=0 ;; esac
+		case "$sw_on" in ''|*[!0-9]*) sw_on=1 ;; esac
+		SWITCH_OFF=$sw_off
+		SWITCH_ON=$sw_on
+	fi
+fi
 # PD 相关节点（device.conf 同名变量可覆盖）
 VOLT_MAX_LIMIT=$U_PS/voltage_max_limit
 VOLT_MAX=$U_PS/voltage_max
@@ -77,6 +95,9 @@ RECOVER_LAST=0
 CHG_LOW_TICKS=0
 CHG_KICK_LAST=0
 TICK_N=0
+STOP_FAIL_N=0
+SCAN_LAST=0
+SWITCH_SCAN_DONE=""
 # 9V 踢眠：充电后重新握手/触发 PD 升档，在电压升到 8V+ 的瞬间切断充电，
 # 适配器合同停在高压档，实现 9V 旁路。参数 1 表示即使已在 6.5V 以上也强制重握手
 # 高通 PD 机型：先把 voltage_max_limit 压到 9V，否则默认会一直停在 5V 档
@@ -113,7 +134,7 @@ reneg_pd()
 	# 实测（PM8150B）：充电稳定约 10 秒后，limit 必须发生真实"降→升"跳变
 	# 才会驱动重新请求合同——恒写同值、只升不降、充电太短均无效（19:11 插拔
 	# 后单次升写即失败，19:25 降→升成功拉回 8.78V）。
-	echo "1" > $MMI_CHG_FILE 2>/dev/null
+	echo "$SWITCH_ON" > $SWITCH_NODE 2>/dev/null
 	sleep 10
 	echo "$VLIMIT_TARGET" > $VOLT_MAX_LIMIT 2>/dev/null
 	sleep 1
@@ -160,7 +181,7 @@ kick_handshake()
 {
 	# 本口升不到 8V（7V PPS / 5V 固定档）时只会白充一段电，不动作
 	can_9v || return
-	echo "1" > $MMI_CHG_FILE
+	echo "$SWITCH_ON" > $SWITCH_NODE
 	w=0
 	while [ $w -lt 12 ]; do
 		sleep 1
@@ -169,7 +190,7 @@ kick_handshake()
 		[ "$KICKV" -ge 8000000 ] && break
 		w=$((w+1))
 	done
-	echo "0" > $MMI_CHG_FILE
+	echo "$SWITCH_OFF" > $SWITCH_NODE
 	[ "$w" -ge 12 ] && echo "kick: still $KICKV V, wait 300s" >> $MODDIR/service.log
 }
 # 重协商调度：所有「拉回高压档」动作的唯一入口，按画像策略分发
@@ -242,7 +263,7 @@ bypass_tick()
 					# qcom：充电态直接 limit 跳变重请求合同，无需断充
 					qcom_limit) reneg_pd ;;
 					# oplus/SVOOC：断电 3 秒重握手
-					charge_kick) echo "0" > $MMI_CHG_FILE; sleep 3; echo "1" > $MMI_CHG_FILE ;;
+					charge_kick) echo "$SWITCH_OFF" > $SWITCH_NODE; sleep 3; echo "$SWITCH_ON" > $SWITCH_NODE ;;
 				esac
 			fi
 		fi
@@ -258,6 +279,32 @@ bypass_tick()
 	# 9V 保持：电压掉回低压档，或电池持续放电（卡 suspend），都踢一次 9V
 	read CUR < $BAT_CUR_FILE 2>/dev/null
 	case "$CUR" in ''|*[!0-9]*) CUR=0 ;; esac
+	# 停充生效确认（v71）：OPTION 3 且电池电流持续强负值 = 写"停"被固件忽略（如 ColorOS 16.0.5.1002
+	# 忽略 mmi_charging_enable，issue #3）。连续 3 个 tick 确认后自动扫描候选池，命中即固化 switch.conf。
+	if [ "$BYPASS_CHARGE_OPTION" == "3" ] && [ "$SWITCH_SCAN_DONE" != "1" ] && [ "$CUR" -lt -200 ]; then
+		STOP_FAIL_N=$((STOP_FAIL_N+1))
+		if [ "$STOP_FAIL_N" -ge 3 ]; then
+			STOP_FAIL_N=0
+			NOW=`date +%s`
+			case "$NOW" in ''|*[!0-9]*) NOW=0 ;; esac
+			if [ "$SCAN_LAST" -eq 0 ] || [ $((NOW - SCAN_LAST)) -ge 600 ]; then
+				SCAN_LAST=$NOW
+				echo "$(date '+%m-%d %H:%M:%S') switch_stop_fail node=$SWITCH_NODE ibat=$CUR — 扫描候选池" >> $MODDIR/service.log
+				scan_switch "$SWITCH_NODE" "$((0 - CUR))"
+				if [ -n "$SCAN_FOUND_NODE" ]; then
+					SWITCH_NODE=$SCAN_FOUND_NODE
+					SWITCH_OFF=$SCAN_FOUND_OFF
+					SWITCH_ON=$SCAN_FOUND_ON
+				else
+					# 全池无效：本轮插拔周期内不再扫（10 分钟节流仍在），避免反复停充打扰
+					SWITCH_SCAN_DONE=1
+				fi
+				charge_stop
+			fi
+		fi
+	else
+		[ "$BYPASS_CHARGE_OPTION" == "3" ] && STOP_FAIL_N=0
+	fi
 	NEEDKICK=0
 	DRAINKICK=0
 	[ "$VOLT" -lt 7500000 ] && NEEDKICK=1
@@ -384,8 +431,8 @@ balanced_mode()
 charge_stop()
 {
 	if [ "$BYPASS_CHARGE_OPTION" == "3" ]; then
-		if [ "$(cat $MMI_CHG_FILE 2>/dev/null)" != "0" ]; then
-			echo "0" > $MMI_CHG_FILE
+		if [ "$(cat $SWITCH_NODE 2>/dev/null)" != "$SWITCH_OFF" ]; then
+			echo "$SWITCH_OFF" > $SWITCH_NODE
 		fi
 		return
 	fi
@@ -427,8 +474,8 @@ charge_stop()
 charge_start()
 {
 	if [ "$BYPASS_CHARGE_OPTION" == "3" ]; then
-		if [ "$(cat $MMI_CHG_FILE 2>/dev/null)" != "1" ]; then
-			echo "1" > $MMI_CHG_FILE
+		if [ "$(cat $SWITCH_NODE 2>/dev/null)" != "$SWITCH_ON" ]; then
+			echo "$SWITCH_ON" > $SWITCH_NODE
 		fi
 		return
 	fi
@@ -464,14 +511,14 @@ bypass_charge()
 set_sys_def_scaling_governor
 check_bypass_charge_support
 [ -z "$MMI_CHG_FILE" ] && exit 1
-echo "$(date '+%m-%d %H:%M:%S') profile: family=$PD_FAMILY reneg=$RENEG_STYLE pdv=${PDV_NODE:-none} limit_target=$VLIMIT_TARGET conf=$([ -f "$MODDIR/device.conf" ] && echo loaded || echo none)" >> $MODDIR/service.log
+echo "$(date '+%m-%d %H:%M:%S') profile: family=$PD_FAMILY reneg=$RENEG_STYLE pdv=${PDV_NODE:-none} limit_target=$VLIMIT_TARGET conf=$([ -f "$MODDIR/device.conf" ] && echo loaded || echo none) switch=$SWITCH_NODE off=$SWITCH_OFF on=$SWITCH_ON fixed=$([ -f "$MODDIR/switch.conf" ] && echo Y || echo N)" >> $MODDIR/service.log
 while true; do
 	[ -f "$MODDIR/disable" ] && { charge_start; exit 0; }
 	sleep 1
 	if is_plugged; then
 		# 插上即跑一次合同看门狗：qcom_limit 家族若合同卡 5V，会直接 limit 跳变拉回高压档
 		pd_watchdog
-		echo "1" > $MMI_CHG_FILE
+		echo "$SWITCH_ON" > $SWITCH_NODE
 		# 非 qcom_limit 家族：给 PD 最多 12 秒自然升档（升不到 8V 直接进旁路，
 		# 由旁路态电压看门狗兜底）；qcom_limit 已由上面跳变修复，无需傻等
 		if [ "$RENEG_STYLE" != "qcom_limit" ] && can_9v; then
@@ -503,6 +550,11 @@ while true; do
 		# 拔线后重置 PD 重协商计数：下次插拔允许重新尝试
 		RENEG_FAIL=0
 		RENEG_LAST=0
+		# 旁路停充失效扫描状态同步重置（v71）
+		STOP_FAIL_N=0
+		SWITCH_SCAN_DONE=""
+		# 固化节点已消失则清掉 switch.conf，下次插线由确认逻辑重新扫描
+		[ -n "$sw_node" ] && [ ! -w "$sw_node" ] && rm -f $MODDIR/switch.conf
 		i=1
 		while [ "$i" -gt "0" ]; do
 			sleep 6

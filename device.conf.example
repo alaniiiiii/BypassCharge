@@ -16,3 +16,11 @@
 # VLIMIT_TARGET=9000000
 # VOLT_MAX_LIMIT=/sys/class/power_supply/usb/voltage_max_limit
 # MMI_CHG_FILE=/sys/class/power_supply/battery/charging_enabled
+#
+# 停充开关节点（v71）：默认用家族节点；默认节点被固件忽略时脚本会自动扫描
+# 候选池并固化到同目录 switch.conf（无需手写）。也可在此手动指定：
+# SWITCH_NODE=/sys/class/power_supply/battery/charge_control_limit
+# SWITCH_OFF=0
+# SWITCH_ON=1
+# 候选池覆盖（空格分隔节点路径，顺序即验证顺序）：
+# SWITCH_POOL="/sys/class/oplus_chg/battery/mmi_charging_enable /sys/class/power_supply/battery/charge_control_limit"
