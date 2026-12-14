@@ -174,8 +174,8 @@ if [ "$MODE" = "probe" ]; then
 		echo "$OUT"
 		exit 0
 	fi
-	if [ "$ibt" -gt 420 ]; then
-		echo "TEST SKIP reason=battery_hot temp=$ibt（超过 42℃，为安全起见不验证）" >> "$OUT"
+	if [ "$ibt" -gt 380 ]; then
+		echo "TEST SKIP reason=battery_hot temp=$ibt（超过 38℃，为安全起见不验证）" >> "$OUT"
 		rm -rf "$TMP" 2>/dev/null
 		emit_adapt 0 "$(guess_switch)" battery_hot 0 1
 		echo "$OUT"

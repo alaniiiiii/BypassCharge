@@ -281,7 +281,7 @@ bypass_tick()
 	case "$CUR" in ''|*[!0-9]*) CUR=0 ;; esac
 	# 停充生效确认（v71）：OPTION 3 且电池电流持续强负值 = 写"停"被固件忽略（如 ColorOS 16.0.5.1002
 	# 忽略 mmi_charging_enable，issue #3）。连续 3 个 tick 确认后自动扫描候选池，命中即固化 switch.conf。
-	if [ "$BYPASS_CHARGE_OPTION" == "3" ] && [ "$SWITCH_SCAN_DONE" != "1" ] && [ "$CUR" -lt -200 ]; then
+	if [ "$BYPASS_CHARGE_OPTION" == "3" ] && [ "$SWITCH_SCAN_DONE" != "1" ] && [ "$CUR" -lt -200 ] && [ "$TEMP" -lt 380 ]; then
 		STOP_FAIL_N=$((STOP_FAIL_N+1))
 		if [ "$STOP_FAIL_N" -ge 3 ]; then
 			STOP_FAIL_N=0
@@ -511,6 +511,8 @@ bypass_charge()
 set_sys_def_scaling_governor
 check_bypass_charge_support
 [ -z "$MMI_CHG_FILE" ] && exit 1
+# 扫描中断恢复保险（v72）：上次扫描被杀可能把被试节点留在停充值，启动时写回原值
+scan_recover
 echo "$(date '+%m-%d %H:%M:%S') profile: family=$PD_FAMILY reneg=$RENEG_STYLE pdv=${PDV_NODE:-none} limit_target=$VLIMIT_TARGET conf=$([ -f "$MODDIR/device.conf" ] && echo loaded || echo none) switch=$SWITCH_NODE off=$SWITCH_OFF on=$SWITCH_ON fixed=$([ -f "$MODDIR/switch.conf" ] && echo Y || echo N)" >> $MODDIR/service.log
 while true; do
 	[ -f "$MODDIR/disable" ] && { charge_start; exit 0; }
@@ -553,6 +555,8 @@ while true; do
 		# 旁路停充失效扫描状态同步重置（v71）
 		STOP_FAIL_N=0
 		SWITCH_SCAN_DONE=""
+		# 扫描中断恢复保险（v72）：把被试节点写回原值并清锁
+		scan_recover
 		# 固化节点已消失则清掉 switch.conf，下次插线由确认逻辑重新扫描
 		[ -n "$sw_node" ] && [ ! -w "$sw_node" ] && rm -f $MODDIR/switch.conf
 		i=1

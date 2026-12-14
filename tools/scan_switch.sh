@@ -6,21 +6,38 @@
 SCAN_MODDIR=${SCAN_MODDIR:-/data/adb/modules/panglu}
 SCAN_B=/sys/class/power_supply/battery
 SCAN_U=/sys/class/power_supply/usb
+# 扫描中断恢复锁：写候选前记录节点与原值，恢复后清除；
+# 若扫描进程中途被杀，scan_recover 会在下次启动/拔线时把节点写回原值
+SCAN_LOCK=$SCAN_MODDIR/scan.lock
+scan_lock_write(){ { echo "node=$1"; echo "orig=$2"; } > $SCAN_LOCK 2>/dev/null; }
+scan_lock_clear(){ rm -f $SCAN_LOCK 2>/dev/null; }
+# 恢复保险（v72）：被试节点停留在停充值（上次扫描被打断）→ 写回原值
+scan_recover(){
+	[ -f $SCAN_LOCK ] || return 0
+	ln=$(grep -a 'node=' $SCAN_LOCK 2>/dev/null | cut -d= -f2-)
+	og=$(grep -a 'orig=' $SCAN_LOCK 2>/dev/null | cut -d= -f2-)
+	if [ -n "$ln" ] && [ -w "$ln" ] && [ -n "$og" ]; then
+		echo "$og" > $ln 2>/dev/null
+		scan_log "recover $ln -> $og（上次扫描被打断）"
+	fi
+	scan_lock_clear
+	return 0
+}
 
 scan_log(){ echo "$(date '+%m-%d %H:%M:%S') scan: $*" >> $SCAN_MODDIR/service.log 2>/dev/null; }
 scan_abs(){ a=$1; case "$a" in ''|*[!0-9-]*) a=0 ;; esac; [ "$a" -lt 0 ] && a=$((0-a)); echo "$a"; }
 # 连续采样 3 秒取 |ibat| 峰值（mA），抵抗瞬态抖动
 scan_peak(){ m=0; mv=0; i=0; while [ $i -lt 3 ]; do v=$(cat $SCAN_B/current_now 2>/dev/null); av=$(scan_abs "$v"); case "$av" in ''|*[!0-9]*) av=0 ;; esac; [ "$av" -gt "$m" ] && { m=$av; mv=$v; }; i=$((i+1)); sleep 1; done; echo "$mv"; }
-# 停充是否生效：输入在线 且 峰值|ibat|≤120mA，或降为基线一半以下（限流型节点）
-scan_effective(){
+# 停充效果分级（v72）：echo 2=真停充（|ibat|≤120mA） 1=仅限流（降为基线一半） 0=无效
+scan_check(){
 	onl=$(cat $SCAN_U/online 2>/dev/null)
-	[ "$onl" = "1" ] || return 1
+	[ "$onl" = "1" ] || { echo 0; return; }
 	ib=$(scan_abs "$(cat $SCAN_B/current_now 2>/dev/null)")
 	case "$ib" in ''|*[!0-9]*) ib=0 ;; esac
-	[ "$ib" -le 120 ] && return 0
-	case "$1" in ''|0) return 1 ;; esac
-	[ "$ib" -le $(( $1 / 2 )) ] && return 0
-	return 1
+	[ "$ib" -le 120 ] && { echo 2; return; }
+	case "$1" in ''|0) echo 0; return ;; esac
+	[ "$ib" -le $(( $1 / 2 )) ] && { echo 1; return; }
+	echo 0
 }
 # 内置候选池（可写节点，按家族常见度排序；device.conf 的 SWITCH_POOL 可覆盖）
 scan_pool(){
@@ -36,10 +53,11 @@ scan_pool(){
 	do [ -w "$f" ] && echo "$f"; done
 }
 # 单节点验证：按节点类型构造停充值序列，逐值写→观察→恢复
+# 返回：0=无效 1=仅限流 2=真停充（found 变量仅在 2 时有效）
 scan_try_node(){
 	f=$1; base_peak=$2
 	orig=$(cat "$f" 2>/dev/null | tr -d '\n\t ')
-	case "$orig" in ''|*[!0-9]*) return 1 ;; esac
+	case "$orig" in ''|*[!0-9]*) return 0 ;; esac
 	case "$f" in
 		*charge_control_limit*)
 			mx=$(cat "${f%/*}/charge_control_limit_max" 2>/dev/null)
@@ -48,41 +66,60 @@ scan_try_node(){
 		*restrict_chg*) stops="1 0" ;;
 		*) stops="0 1" ;;
 	esac
+	rtl=0
 	for sv in $stops; do
 		[ "$sv" = "$orig" ] && continue
 		echo "$sv" > "$f" 2>/dev/null || continue
+		scan_lock_write "$f" "$orig"
 		sleep 3
-		if scan_effective "$base_peak"; then
-			echo "$orig" > "$f" 2>/dev/null
-			sleep 1
-			scan_log "hit node=$f off=$sv on=$orig"
-			SCAN_FOUND_NODE=$f; SCAN_FOUND_OFF=$sv; SCAN_FOUND_ON=$orig
-			return 0
+		lv=$(scan_check "$base_peak")
+		if [ "$lv" = "1" ]; then
+			# 缓降复判（v72）：部分充电 IC 写停后电流缓降，再等 2 秒复判一次，避免有效节点漏判
+			sleep 2
+			lv=$(scan_check "$base_peak")
 		fi
-		scan_log "no_effect node=$f off=$sv orig=$orig"
+		if [ "$lv" = "2" ]; then
+			echo "$orig" > "$f" 2>/dev/null
+			scan_lock_clear
+			sleep 1
+			scan_log "hit node=$f off=$sv on=$orig（真停充）"
+			SCAN_FOUND_NODE=$f; SCAN_FOUND_OFF=$sv; SCAN_FOUND_ON=$orig
+			rtl=2
+			break
+		elif [ "$lv" = "1" ]; then
+			# 仅限流不停充：不固化（避免"旁路开了还在慢慢充"），记录后继续
+			scan_log "partial node=$f off=$sv orig=$orig（仅限流，不固化）"
+			rtl=1
+		fi
 		echo "$orig" > "$f" 2>/dev/null
+		scan_lock_clear
 		sleep 1
 	done
-	return 1
+	return $rtl
 }
-# 主入口：遍历候选池（跳过失效节点），命中即固化
+# 主入口：遍历候选池（跳过失效节点），真停充命中即固化
 scan_switch(){
 	bad=$1; bp=$2
 	case "$bp" in ''|*[!0-9]*) bp=0 ;; esac
 	SCAN_FOUND_NODE=""; SCAN_FOUND_OFF=""; SCAN_FOUND_ON=""
+	partial=""
 	for f in $(scan_pool); do
 		[ "$f" = "$bad" ] && continue
 		scan_log "try $f"
-		if scan_try_node "$f" "$bp"; then
+		scan_try_node "$f" "$bp"
+		lv=$?
+		if [ "$lv" = "2" ]; then
 			{
-				echo "node=$SCAN_FOUND_NODE"
-				echo "off=$SCAN_FOUND_OFF"
-				echo "on=$SCAN_FOUND_ON"
+				echo "sw_node=$SCAN_FOUND_NODE"
+				echo "sw_off=$SCAN_FOUND_OFF"
+				echo "sw_on=$SCAN_FOUND_ON"
 			} > $SCAN_MODDIR/switch.conf
 			scan_log "saved switch.conf"
 			return 0
 		fi
+		[ "$lv" = "1" ] && partial="$partial $f"
 	done
+	[ -n "$partial" ] && scan_log "only_partial:${partial}（未固化）"
 	scan_log "no effective switch node"
 	return 1
 }
