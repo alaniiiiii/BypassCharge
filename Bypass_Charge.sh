@@ -90,7 +90,6 @@ BYPASS_STATE=""
 KICK_LAST=0
 RENEG_LAST=0
 RENEG_FAIL=0
-PDV_OK_TICKS=0
 PDV_FAKE_LOGGED=0
 DRAIN_TICKS=0
 RECOVER_LAST=0
@@ -183,12 +182,10 @@ pd_watchdog()
 	case "$PDV" in ''|*[!0-9]*) PDV=0 ;; esac
 	if [ "$PDV" -gt 0 ] && [ "$PDV" -lt "$PDV_MIN_OK" ]; then
 		[ "$RENEG_STYLE" != "none" ] && reneg_pd
-	elif [ "$PDV" -ge "$PDV_MIN_OK" ]; then
-		# v75 修复 #2：仅当连续多次读到高压才清零失败计数，避免 reneg_pd 写 limit 跳变
-		# 瞬间 pd_voltage_max 抖动到高压导致 RENEG_FAIL 被误清零、重协商无限循环
-		PDV_OK_TICKS=$((PDV_OK_TICKS+1))
-		[ "$PDV_OK_TICKS" -ge 5 ] && { RENEG_FAIL=0; PDV_OK_TICKS=0; }
 	fi
+	# v76：移除"读到高压即清零 RENEG_FAIL"的逻辑。真机（issue #2）证明该清零会被
+	# reneg_pd 写 limit 跳变造成的 pd_voltage_max 瞬时高压触发，使"3 次失败放弃"失效、
+	# 无限重协商。现 RENEG_FAIL 本插次内只增不减，达 3 次后停止，仅拔线时重置（符合原设计意图）。
 }
 # 断充重握手策略主体（charge_kick，SVOOC/voocphy 机型）
 kick_handshake()
@@ -566,7 +563,6 @@ while true; do
 		# 拔线后重置 PD 重协商计数：下次插拔允许重新尝试
 		RENEG_FAIL=0
 		RENEG_LAST=0
-		PDV_OK_TICKS=0
 		PDV_FAKE_LOGGED=0
 		# 旁路停充失效扫描状态同步重置（v71）
 		STOP_FAIL_N=0
