@@ -119,6 +119,22 @@ node_on_value()
 
 num() { case "$1" in ''|*[!0-9-]*) echo 0 ;; *) echo "$1" ;; esac; }
 abs() { a=$1; [ "$a" -lt 0 ] && a=$((0 - a)); echo "$a"; }
+# v80：温度快照（电池温度 + 最高热区温度），日志带温度便于排查系统温控对采样的影响
+tsnap()
+{
+	bt=$(num "$(cat $B/temp 2>/dev/null)")
+	ct=0
+	for z in /sys/class/thermal/thermal_zone*; do
+		t=$(cat $z/type 2>/dev/null)
+		case "$t" in *usr|cpu*) ;; *) continue ;; esac
+		v=$(cat $z/temp 2>/dev/null)
+		case "$v" in ''|*[!0-9]*) continue ;; esac
+		[ "$v" -lt 15000 ] && continue
+		[ "$v" -gt 120000 ] && continue
+		[ "$v" -gt "$ct" ] && ct=$v
+	done
+	echo "batt_temp=$bt cpu_temp=$ct"
+}
 # 连续采样 3 秒，返回绝对值最大的电池电流（mA），用于抵抗瞬态抖动
 sample_peak()
 {
@@ -234,7 +250,7 @@ if [ "$MODE" = "probe" ]; then
 	swpath=$(guess_switch)
 	SW_OFF=$(node_off_value "$swpath")
 	SW_ON=$(node_on_value "$swpath")
-	echo "TEST start module_running=$MOD_RUN node=${swpath:-none} off=$SW_OFF on=$SW_ON ibat_before=$(cat $B/current_now 2>/dev/null)" >> "$OUT"
+	echo "TEST start module_running=$MOD_RUN node=${swpath:-none} off=$SW_OFF on=$SW_ON ibat_before=$(cat $B/current_now 2>/dev/null) $(tsnap)" >> "$OUT"
 
 	if [ "$MOD_RUN" = "1" ]; then
 		# 模块接管中：用模块自己的旁路开关切换，不直接写节点
@@ -297,9 +313,9 @@ if [ "$MODE" = "probe" ]; then
 			sleep 4
 		fi
 		ib_bk=$(sample_peak)
-		echo "TEST bypass_on  ibat=$ib_off status=$st_off vbus=$vb_off sw=$sw_off" >> "$OUT"
-		echo "TEST bypass_off ibat=$ib_on status=$st_on vbus=$vb_on sw=$sw_on" >> "$OUT"
-		echo "TEST restored prop=$mp ibat=$ib_bk status=$(cat $B/status 2>/dev/null) sw=$(cat "$swpath" 2>/dev/null) sw_at_start=$sw_init" >> "$OUT"
+		echo "TEST bypass_on  ibat=$ib_off status=$st_off vbus=$vb_off sw=$sw_off $(tsnap)" >> "$OUT"
+		echo "TEST bypass_off ibat=$ib_on status=$st_on vbus=$vb_on sw=$sw_on $(tsnap)" >> "$OUT"
+		echo "TEST restored prop=$mp ibat=$ib_bk status=$(cat $B/status 2>/dev/null) sw=$(cat "$swpath" 2>/dev/null) sw_at_start=$sw_init $(tsnap)" >> "$OUT"
 		ofl=$(abs "$ib_off")
 		onl=$(abs "$ib_on")
 		verdict=NO_EFFECT
@@ -319,7 +335,7 @@ if [ "$MODE" = "probe" ]; then
 		else
 			[ "$final_sw" = "$SW_ON" ] && restore=1
 		fi
-		echo "TEST result verdict=$verdict restore_ok=$restore" >> "$OUT"
+		echo "TEST result verdict=$verdict restore_ok=$restore $(tsnap)" >> "$OUT"
 		# v71：当前节点被固件忽略（写"停"无效果）→ 自动扫描候选池，命中即固化并重启模块脚本
 		# 注意：扫描前必须停掉模块脚本——其插电循环每秒写回 SWITCH_ON，会干扰候选验证
 		if [ "$verdict" = "STATE_NOT_REACHED" ] || [ "$verdict" = "NO_EFFECT" ] || [ "$verdict" = "INSUFFICIENT_CURRENT" ]; then
@@ -387,7 +403,7 @@ if [ "$MODE" = "probe" ]; then
 		fi
 		restore=0
 		[ "$rv" = "$orig" ] && restore=1
-		echo "TEST $f on_ibat=$ib_on off_ibat=$ibo off_status=$sto off_online=$ono off_vbus=$vbo verdict=$verdict restore_value=$rv restore_ok=$restore" >> "$OUT"
+		echo "TEST $f on_ibat=$ib_on off_ibat=$ibo off_status=$sto off_online=$ono off_vbus=$vbo verdict=$verdict restore_value=$rv restore_ok=$restore $(tsnap)" >> "$OUT"
 		if [ "$verdict" = "TRUE_BYPASS" ] && [ "$restore" = "1" ]; then
 			best=$f
 			bestv=TRUE_BYPASS
@@ -401,7 +417,7 @@ if [ "$MODE" = "probe" ]; then
 	done
 	restore_all
 	rm -rf "$TMP" 2>/dev/null
-	echo "TEST done tried=$tried best=${best:-none} verdict=${bestv:-none}" >> "$OUT"
+	echo "TEST done tried=$tried best=${best:-none} verdict=${bestv:-none} $(tsnap)" >> "$OUT"
 	if [ -n "$best" ]; then
 		emit_adapt 1 "$best" "$bestv" 0 1
 	else
@@ -527,6 +543,7 @@ find /sys/devices -maxdepth 10 \( -name '*charge_current*' -o -name '*input_curr
 done
 
 log "== thermal_cpu =="
+log "battery_temp=$(cat $B/temp 2>/dev/null)"
 for z in /sys/class/thermal/thermal_zone*; do
 	t=$(cat $z/type 2>/dev/null)
 	v=$(cat $z/temp 2>/dev/null)
@@ -534,7 +551,7 @@ for z in /sys/class/thermal/thermal_zone*; do
 	if [ "$v" -lt 15000 ] || [ "$v" -gt 120000 ]; then
 		continue
 	fi
-	case "$t" in *usr|cpu*) log "$(basename $z) $t=$v";; esac
+	log "$(basename $z) $t=$v"
 done
 
 emit_adapt 0 "$(guess_switch)" untested 0 1

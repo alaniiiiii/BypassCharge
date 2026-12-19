@@ -185,7 +185,7 @@ pre{max-height:250px;overflow:auto;background:var(--bg);border-radius:10px;paddi
   <div class="cell">
     <div>
       <div class="k">自动验证节点</div>
-      <div class="sub">开启后检测完成不再询问，会短暂停充（最多 3 次）</div>
+      <div class="sub">默认开启：旁路检测完成后直接验证开关节点，不再询问（会短暂停充最多 3 次）</div>
     </div>
     <div class="switch" id="swAuto"></div>
   </div>
@@ -294,7 +294,7 @@ function run(cmd,ms){
     return execOnce(m,cmd,t);
   });
 }
-var PAGE_VER='79';
+var PAGE_VER='80';
 function plog(s){run('echo '+String(s).replace(/ /g,'_')+' >> /sdcard/Download/panglu_probe.log');}
 function setText(id,t){var e=$(id);if(e){e.textContent=t;}}
 window.onerror=function(m,src,line){plog('js_error_L'+(line||0)+'_'+String(m).replace(/ /g,'_'));};
@@ -418,10 +418,11 @@ run('cat /data/adb/modules/panglu/module.prop').then(function(t){
     e.textContent='v'+PAGE_VER;
   }
 });
-var AUTO_VERIFY=false;
+var AUTO_VERIFY=true;
 function loadAuto(){
   run('cat /data/adb/modules/panglu/settings.conf').then(function(t){
-    AUTO_VERIFY=((t||'').indexOf('auto_verify=Y')>=0);
+    /* v80：默认开启——缺省/无 auto_verify 键时按 Y 处理，仅显式 auto_verify=N 才关闭 */
+    AUTO_VERIFY=((t||'').indexOf('auto_verify=N')<0);
     $('swAuto').className='switch'+(AUTO_VERIFY?' on':'');
   });
 }

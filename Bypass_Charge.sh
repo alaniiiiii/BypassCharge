@@ -86,6 +86,8 @@ is_plugged()
 BAT_CAP_FILE=/sys/class/power_supply/battery/capacity
 BAT_CUR_FILE=/sys/class/power_supply/battery/current_now
 VOLT_NOW=/sys/class/power_supply/usb/voltage_now
+# v80：当前电池温度（0.1℃），日志统一带温度便于排查系统温控影响
+tnow() { cat /sys/class/power_supply/battery/temp 2>/dev/null; }
 BYPASS_STATE=""
 # v79：charge_kick 失败后的重试冷却（秒）。一次 kick 尝试约 15s（ON 等 12s + OFF 后补判 3s），
 # 20s = 尝试 15s + 间隔约 5s；再小就接近连续重试（下限约 15s）。
@@ -161,7 +163,7 @@ reneg_pd()
 	PDV=`cat $PDV_NODE 2>/dev/null`
 	case "$PDV" in ''|*[!0-9]*) PDV=0 ;; esac
 	if [ "$PDV" -ge "$PDV_MIN_OK" ]; then
-		echo "$(date '+%m-%d %H:%M:%S') reneg#$RENEG_FAIL ok(up) pdvmax=$PDV" >> $MODDIR/service.log
+		echo "$(date '+%m-%d %H:%M:%S') reneg#$RENEG_FAIL ok(up) pdvmax=$PDV temp=$(tnow)" >> $MODDIR/service.log
 		return
 	fi
 	echo 5000000 > $VOLT_MAX_LIMIT 2>/dev/null
@@ -177,7 +179,7 @@ reneg_pd()
 		[ "$PDV" -ge "$PDV_MIN_OK" ] && break
 		w=$((w+1))
 	done
-	echo "$(date '+%m-%d %H:%M:%S') reneg#$RENEG_FAIL pdvmax=$PDV" >> $MODDIR/service.log
+	echo "$(date '+%m-%d %H:%M:%S') reneg#$RENEG_FAIL pdvmax=$PDV temp=$(tnow)" >> $MODDIR/service.log
 }
 # 合同看门狗：读 PDV_NODE，卡低压→按策略重协商；正常→清失败计数并保持 limit 目标档
 pd_watchdog()
@@ -236,12 +238,12 @@ kick_handshake()
 		read KICKV2 < $VOLT_NOW 2>/dev/null
 		case "$KICKV2" in ''|*[!0-9]*) KICKV2=0 ;; esac
 		if [ "$KICKV2" -ge 8000000 ]; then
-			echo "$(date '+%m-%d %H:%M:%S') kick: OK ${KICKV2}µV after OFF（延迟建立）→ 旁路9V" >> $MODDIR/service.log
+			echo "$(date '+%m-%d %H:%M:%S') kick: OK ${KICKV2}µV after OFF（延迟建立）→ 旁路9V temp=$(tnow)" >> $MODDIR/service.log
 		else
-			echo "$(date '+%m-%d %H:%M:%S') kick: fail still ${KICKV}µV after 12s, retry in ${KICK_COOLDOWN}s" >> $MODDIR/service.log
+			echo "$(date '+%m-%d %H:%M:%S') kick: fail still ${KICKV}µV after 12s, retry in ${KICK_COOLDOWN}s temp=$(tnow)" >> $MODDIR/service.log
 		fi
 	else
-		echo "$(date '+%m-%d %H:%M:%S') kick: OK ${KICKV}µV after $((w+1))s → 旁路9V" >> $MODDIR/service.log
+		echo "$(date '+%m-%d %H:%M:%S') kick: OK ${KICKV}µV after $((w+1))s → 旁路9V temp=$(tnow)" >> $MODDIR/service.log
 	fi
 }
 # v77：直接选 PD 合同 PDO 升 9V（qcom_mmi/PM8150B 实测有效）
@@ -267,7 +269,7 @@ pd_select_9v()
 		P2MV=$(( ((P2DEC >> 10) & 0x3FF) * 50 )) 2>/dev/null || P2MV=0
 		# 非 9V 档（允许 8.5~9.5V）则放弃，避免选错档位
 		if [ "$P2MV" -lt 8500 ] || [ "$P2MV" -gt 9500 ]; then
-			echo "$(date '+%m-%d %H:%M:%S') pd_select: PDO2=${P2MV}mV 非9V档，跳过" >> $MODDIR/service.log
+			echo "$(date '+%m-%d %H:%M:%S') pd_select: PDO2=${P2MV}mV 非9V档，跳过 temp=$(tnow)" >> $MODDIR/service.log
 			PD_SEL_FAIL=3
 			return 1
 		fi
@@ -290,11 +292,11 @@ pd_select_9v()
 	if [ "$OK" = "1" ]; then
 		PD_SEL_FAIL=0
 		PD_9V_LOCKED=1
-		echo "$(date '+%m-%d %H:%M:%S') pd_select: OK src=$SCID pdo=2 pdv=$PV（旁路9V）" >> $MODDIR/service.log
+		echo "$(date '+%m-%d %H:%M:%S') pd_select: OK src=$SCID pdo=2 pdv=$PV（旁路9V）temp=$(tnow)" >> $MODDIR/service.log
 		return 0
 	fi
 	PD_SEL_FAIL=$((PD_SEL_FAIL+1))
-	echo "$(date '+%m-%d %H:%M:%S') pd_select: fail#$PD_SEL_FAIL src=$SCID pdv=$PV" >> $MODDIR/service.log
+	echo "$(date '+%m-%d %H:%M:%S') pd_select: fail#$PD_SEL_FAIL src=$SCID pdv=$PV temp=$(tnow)" >> $MODDIR/service.log
 	# 失败回退：写回 5V 合同，避免停在不确定档位
 	echo "$SCID 1" > $PD_SEL 2>/dev/null
 	return 1
@@ -395,7 +397,7 @@ bypass_tick()
 			case "$NOW" in ''|*[!0-9]*) NOW=0 ;; esac
 			if [ "$SCAN_LAST" -eq 0 ] || [ $((NOW - SCAN_LAST)) -ge 600 ]; then
 				SCAN_LAST=$NOW
-				echo "$(date '+%m-%d %H:%M:%S') switch_stop_fail node=$SWITCH_NODE ibat=$CUR — 扫描候选池" >> $MODDIR/service.log
+				echo "$(date '+%m-%d %H:%M:%S') switch_stop_fail node=$SWITCH_NODE ibat=$CUR temp=$(tnow) — 扫描候选池" >> $MODDIR/service.log
 				scan_switch "$SWITCH_NODE" "$((0 - CUR))"
 				if [ -n "$SCAN_FOUND_NODE" ]; then
 					SWITCH_NODE=$SCAN_FOUND_NODE
@@ -632,7 +634,7 @@ check_bypass_charge_support
 [ -z "$MMI_CHG_FILE" ] && exit 1
 # 扫描中断恢复保险（v72）：上次扫描被杀可能把被试节点留在停充值，启动时写回原值
 scan_recover
-echo "$(date '+%m-%d %H:%M:%S') profile: family=$PD_FAMILY reneg=$RENEG_STYLE pdv=${PDV_NODE:-none} limit_target=$VLIMIT_TARGET conf=$([ -f "$MODDIR/device.conf" ] && echo loaded || echo none) switch=$SWITCH_NODE off=$SWITCH_OFF on=$SWITCH_ON fixed=$([ -f "$MODDIR/switch.conf" ] && echo Y || echo N)" >> $MODDIR/service.log
+echo "$(date '+%m-%d %H:%M:%S') profile: family=$PD_FAMILY reneg=$RENEG_STYLE pdv=${PDV_NODE:-none} limit_target=$VLIMIT_TARGET conf=$([ -f "$MODDIR/device.conf" ] && echo loaded || echo none) switch=$SWITCH_NODE off=$SWITCH_OFF on=$SWITCH_ON fixed=$([ -f "$MODDIR/switch.conf" ] && echo Y || echo N) temp=$(tnow)" >> $MODDIR/service.log
 while true; do
 	[ -f "$MODDIR/disable" ] && { charge_start; exit 0; }
 	sleep 1
