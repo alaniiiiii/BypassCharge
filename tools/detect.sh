@@ -15,6 +15,18 @@ SWF=$B/charging_enabled
 [ -f /sys/class/oplus_chg/battery/mmi_charging_enable ] && SWF=/sys/class/oplus_chg/battery/mmi_charging_enable
 # v71：候选池扫描库——当前节点被固件忽略时自动逐个验证其他节点（issue #3）
 [ -f /data/adb/modules/panglu/tools/scan_switch.sh ] && . /data/adb/modules/panglu/tools/scan_switch.sh
+# v74 缺陷③：加载 device.conf，使 SWITCH_POOL 等在「旁路检测」中同样生效
+[ -f /data/adb/modules/panglu/device.conf ] && . /data/adb/modules/panglu/device.conf
+# v74 缺陷①：加载扫描固化的 switch.conf，检测时用已验证的有效节点而非回退默认节点
+FIXED_NODE=""; FIXED_OFF=""; FIXED_ON=""
+if [ -f /data/adb/modules/panglu/switch.conf ]; then
+	. /data/adb/modules/panglu/switch.conf
+	# sw_node/sw_off/sw_on 来自 scan_switch.sh 固化格式；仅当节点仍存在且可写才采用
+	case "$sw_node" in
+		''|*[!/]*) ;;
+		*) [ -w "$sw_node" ] && { FIXED_NODE=$sw_node; FIXED_OFF=$sw_off; FIXED_ON=$sw_on; } ;;
+	esac
+fi
 
 TMP=/data/local/tmp/panglu_n.$$
 mkdir -p "$TMP" 2>/dev/null || TMP=/data/local/tmp
@@ -49,24 +61,38 @@ done
 sort -u "$TMP/nodes" > "$TMP/nodes.u" 2>/dev/null && mv "$TMP/nodes.u" "$TMP/nodes"
 
 # 只取“像开关”的可写候选（不含 input_suspend，避免切断输入）
+# 缺陷⑧：以 scan_pool() 为基准并去重，使「检测」与「候选扫描」用同一节点集
 switch_candidates()
 {
+	seen=""
+	emit_unique()
+	{
+		f=$1
+		[ -w "$f" ] || return
+		for s in $seen; do [ "$f" -ef "$s" ] 2>/dev/null && return; done
+		seen="$seen $f"
+		echo "$f"
+	}
+	# 先纳入内置候选池（含固化节点覆盖的 SWITCH_POOL），保证与 scan_switch 一致
+	type scan_pool >/dev/null 2>&1 && for f in $(scan_pool); do emit_unique "$f"; done
+	# 再补充动态发现的开关节点
 	for d in /sys/class/power_supply/*; do
 		for f in "$d"/*; do
 			bn=$(basename "$f" 2>/dev/null)
 			case "$bn" in
 				*mmi_charging*|*charging_enable*|*charge_enable*|*stop_charge*|*charge_disable*)
-					[ -w "$f" ] && echo "$f" ;;
+					emit_unique "$f" ;;
 			esac
 		done
 	done
-	[ -w /sys/class/oplus_chg/battery/mmi_charging_enable ] && echo /sys/class/oplus_chg/battery/mmi_charging_enable
-	[ -w /sys/class/qcom-battery/restrict_chg ] && echo /sys/class/qcom-battery/restrict_chg
-	[ -w /sys/class/power_supply/battery/charge_control_limit ] && echo /sys/class/power_supply/battery/charge_control_limit
+	[ -w /sys/class/oplus_chg/battery/mmi_charging_enable ] && emit_unique /sys/class/oplus_chg/battery/mmi_charging_enable
 }
 
 guess_switch()
 {
+	# v74 缺陷①：优先用扫描固化的有效节点（如 /sys/devices/virtual/oplus_chg/...），
+	# 它不在 switch_candidates() 的遍历路径里，此前会被忽略而回退到失效的默认节点
+	[ -n "$FIXED_NODE" ] && { echo "$FIXED_NODE"; return; }
 	sw=""
 	for f in $(switch_candidates); do
 		case "$f" in *mmi_charging_enable*) sw=$f; break ;; esac
@@ -77,6 +103,18 @@ guess_switch()
 		done
 	fi
 	echo "$sw"
+}
+# v74 缺陷②：节点的停充值/恢复值按来源推断，不再硬编码 0/1
+# 固化节点用 switch.conf 记录值；restrict_chg 系为 1=停充/0=恢复；其余默认 0=停充/1=恢复
+node_off_value()
+{
+	if [ "$1" = "$FIXED_NODE" ] && [ -n "$FIXED_OFF" ]; then echo "$FIXED_OFF"; return; fi
+	case "$1" in *restrict_chg*) echo 1 ;; *) echo 0 ;; esac
+}
+node_on_value()
+{
+	if [ "$1" = "$FIXED_NODE" ] && [ -n "$FIXED_ON" ]; then echo "$FIXED_ON"; return; fi
+	case "$1" in *restrict_chg*) echo 0 ;; *) echo 1 ;; esac
 }
 
 num() { case "$1" in ''|*[!0-9-]*) echo 0 ;; *) echo "$1" ;; esac; }
@@ -151,6 +189,14 @@ if [ "$MODE" = "probe" ]; then
 	P_PROP=""
 	P_HIGH=""
 	P_LOW=""
+	NEED_RESTART=0
+	restart_module()
+	{
+		[ "$NEED_RESTART" = "1" ] || return
+		ps -ef 2>/dev/null | grep '[B]ypass_Charge.sh' >/dev/null 2>&1 || \
+			nohup sh /data/adb/modules/panglu/Bypass_Charge.sh >/dev/null 2>&1 &
+		NEED_RESTART=0
+	}
 	restore_all()
 	{
 		[ -n "$P_SW" ] && echo "$P_ORIG" > "$P_SW" 2>/dev/null
@@ -161,6 +207,7 @@ if [ "$MODE" = "probe" ]; then
 		[ -n "$P_LOW" ] && setprop suto.bypass_charge_battery_low "$P_LOW"
 		P_HIGH=""
 		P_LOW=""
+		restart_module
 	}
 	trap 'restore_all' EXIT INT TERM
 	awk 'BEGIN{k=1} /^== test ==/{k=0} /^== adapt ==/{k=0} k{print}' "$OUT" > "$OUT.t" 2>/dev/null && mv "$OUT.t" "$OUT"
@@ -185,7 +232,9 @@ if [ "$MODE" = "probe" ]; then
 	MOD_RUN=0
 	ps -ef 2>/dev/null | grep '[B]ypass_Charge.sh' >/dev/null 2>&1 && MOD_RUN=1
 	swpath=$(guess_switch)
-	echo "TEST start module_running=$MOD_RUN node=${swpath:-none} ibat_before=$(cat $B/current_now 2>/dev/null)" >> "$OUT"
+	SW_OFF=$(node_off_value "$swpath")
+	SW_ON=$(node_on_value "$swpath")
+	echo "TEST start module_running=$MOD_RUN node=${swpath:-none} off=$SW_OFF on=$SW_ON ibat_before=$(cat $B/current_now 2>/dev/null)" >> "$OUT"
 
 	if [ "$MOD_RUN" = "1" ]; then
 		# 模块接管中：用模块自己的旁路开关切换，不直接写节点
@@ -212,7 +261,7 @@ if [ "$MODE" = "probe" ]; then
 		setprop suto.bypass_charge Y
 		w=0
 		while [ "$w" -lt 22 ]; do
-			[ "$(cat "$swpath" 2>/dev/null)" = "0" ] && break
+			[ "$(cat "$swpath" 2>/dev/null)" = "$SW_OFF" ] && break
 			sleep 1
 			w=$((w + 1))
 		done
@@ -223,7 +272,7 @@ if [ "$MODE" = "probe" ]; then
 		setprop suto.bypass_charge N
 		w=0
 		while [ "$w" -lt 16 ]; do
-			[ "$(cat "$swpath" 2>/dev/null)" = "1" ] && break
+			[ "$(cat "$swpath" 2>/dev/null)" = "$SW_ON" ] && break
 			sleep 1
 			w=$((w + 1))
 		done
@@ -238,8 +287,8 @@ if [ "$MODE" = "probe" ]; then
 		P_HIGH=""
 		P_LOW=""
 		P_PROP=""
-		# 让最终状态与阈值一致：低于进入上限时，用户预期是充电态
-		if [ "$cap" -lt "$(num "$mh")" ] && [ "$(cat "$swpath" 2>/dev/null)" != "1" ]; then
+		# 让最终状态与阈值一致：低于进入上限时，用户预期是充电态（恢复值按节点推断）
+		if [ "$cap" -lt "$(num "$mh")" ] && [ "$(cat "$swpath" 2>/dev/null)" != "$SW_ON" ]; then
 			setprop suto.bypass_charge_battery_low $((cap + 1))
 			setprop suto.bypass_charge_battery_high $((cap + 2))
 			sleep 12
@@ -254,7 +303,7 @@ if [ "$MODE" = "probe" ]; then
 		ofl=$(abs "$ib_off")
 		onl=$(abs "$ib_on")
 		verdict=NO_EFFECT
-		if [ "$sw_off" != "0" ] || [ "$sw_on" != "1" ]; then
+		if [ "$sw_off" != "$SW_OFF" ] || [ "$sw_on" != "$SW_ON" ]; then
 			verdict=STATE_NOT_REACHED
 		elif [ "$onl" -lt 80 ]; then
 			verdict=INSUFFICIENT_CURRENT
@@ -266,9 +315,9 @@ if [ "$MODE" = "probe" ]; then
 		restore=0
 		final_sw=$(cat "$swpath" 2>/dev/null)
 		if [ "$cap" -ge "$(num "$mh")" ]; then
-			[ "$final_sw" = "0" ] && restore=1
+			[ "$final_sw" = "$SW_OFF" ] && restore=1
 		else
-			[ "$final_sw" = "1" ] && restore=1
+			[ "$final_sw" = "$SW_ON" ] && restore=1
 		fi
 		echo "TEST result verdict=$verdict restore_ok=$restore" >> "$OUT"
 		# v71：当前节点被固件忽略（写"停"无效果）→ 自动扫描候选池，命中即固化并重启模块脚本
@@ -276,19 +325,20 @@ if [ "$MODE" = "probe" ]; then
 		if [ "$verdict" = "STATE_NOT_REACHED" ] || [ "$verdict" = "NO_EFFECT" ] || [ "$verdict" = "INSUFFICIENT_CURRENT" ]; then
 			echo "TEST candidates_scan start base_ibat=$ib_on" >> "$OUT"
 			pkill -f '[B]ypass_Charge.sh' 2>/dev/null
+			NEED_RESTART=1
 			sleep 1
 			if scan_switch "$swpath" "$(abs "$ib_on")"; then
 				echo "TEST candidates_scan hit node=$SCAN_FOUND_NODE off=$SCAN_FOUND_OFF on=$SCAN_FOUND_ON" >> "$OUT"
 				emit_adapt 1 "$SCAN_FOUND_NODE" "TRUE_BYPASS" "$SCAN_FOUND_OFF" "$SCAN_FOUND_ON"
-				nohup sh /data/adb/modules/panglu/Bypass_Charge.sh >/dev/null 2>&1 &
+				restart_module
 				echo "$OUT"
 				exit 0
 			fi
 			echo "TEST candidates_scan no_effective_node" >> "$OUT"
-			nohup sh /data/adb/modules/panglu/Bypass_Charge.sh >/dev/null 2>&1 &
+			restart_module
 		fi
 		rm -rf "$TMP" 2>/dev/null
-		emit_adapt 1 "$swpath" "$verdict" 0 1
+		emit_adapt 1 "$swpath" "$verdict" "${SW_OFF:-0}" "${SW_ON:-1}"
 		echo "$OUT"
 		exit 0
 	fi

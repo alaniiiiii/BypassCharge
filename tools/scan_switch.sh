@@ -28,11 +28,13 @@ scan_log(){ echo "$(date '+%m-%d %H:%M:%S') scan: $*" >> $SCAN_MODDIR/service.lo
 scan_abs(){ a=$1; case "$a" in ''|*[!0-9-]*) a=0 ;; esac; [ "$a" -lt 0 ] && a=$((0-a)); echo "$a"; }
 # 连续采样 3 秒取 |ibat| 峰值（mA），抵抗瞬态抖动
 scan_peak(){ m=0; mv=0; i=0; while [ $i -lt 3 ]; do v=$(cat $SCAN_B/current_now 2>/dev/null); av=$(scan_abs "$v"); case "$av" in ''|*[!0-9]*) av=0 ;; esac; [ "$av" -gt "$m" ] && { m=$av; mv=$v; }; i=$((i+1)); sleep 1; done; echo "$mv"; }
-# 停充效果分级（v72）：echo 2=真停充（|ibat|≤120mA） 1=仅限流（降为基线一半） 0=无效
+# 停充效果分级（v74）：echo 3=输入被切断(online=0，危险不固化) 2=真停充(|ibat|≤120mA)
+#                        1=仅限流(降为基线一半) 0=无效
+# 缺陷④修复：online=0 不再一律当"无效"，单独分级，避免与 detect.sh 的 INPUT_CUT 判定矛盾
 scan_check(){
 	onl=$(cat $SCAN_U/online 2>/dev/null)
-	[ "$onl" = "1" ] || { echo 0; return; }
-	ib=$(scan_abs "$(cat $SCAN_B/current_now 2>/dev/null)")
+	[ "$onl" = "1" ] || { echo 3; return; }
+	ib=$(scan_abs "$(scan_peak)")
 	case "$ib" in ''|*[!0-9]*) ib=0 ;; esac
 	[ "$ib" -le 120 ] && { echo 2; return; }
 	case "$1" in ''|0) echo 0; return ;; esac
@@ -40,8 +42,10 @@ scan_check(){
 	echo 0
 }
 # 内置候选池（可写节点，按家族常见度排序；device.conf 的 SWITCH_POOL 可覆盖）
+# 缺陷⑦：sysfs 的 /sys/class/... 与 /sys/devices/... 常为同一节点，用 -ef 判同 inode 去重
 scan_pool(){
 	if [ -n "$SWITCH_POOL" ]; then echo "$SWITCH_POOL"; return; fi
+	seen=""
 	for f in \
 		/sys/class/oplus_chg/battery/mmi_charging_enable \
 		/sys/devices/virtual/oplus_chg/battery/mmi_charging_enable \
@@ -50,10 +54,17 @@ scan_pool(){
 		/sys/class/power_supply/battery/charge_disable \
 		/sys/class/qcom-battery/restrict_chg \
 		/sys/class/power_supply/battery/charge_control_limit
-	do [ -w "$f" ] && echo "$f"; done
+	do
+		[ -w "$f" ] || continue
+		dup=0
+		for s in $seen; do [ "$f" -ef "$s" ] 2>/dev/null && { dup=1; break; }; done
+		[ "$dup" = "1" ] && continue
+		seen="$seen $f"
+		echo "$f"
+	done
 }
 # 单节点验证：按节点类型构造停充值序列，逐值写→观察→恢复
-# 返回：0=无效 1=仅限流 2=真停充（found 变量仅在 2 时有效）
+# 返回：0=无效 1=仅限流 2=真停充 3=输入被切断（found 变量仅在 2 时有效）
 scan_try_node(){
 	f=$1; base_peak=$2
 	orig=$(cat "$f" 2>/dev/null | tr -d '\n\t ')
@@ -73,8 +84,9 @@ scan_try_node(){
 		scan_lock_write "$f" "$orig"
 		sleep 3
 		lv=$(scan_check "$base_peak")
-		if [ "$lv" = "1" ]; then
+		if [ "$lv" = "1" ] || [ "$lv" = "2" ]; then
 			# 缓降复判（v72）：部分充电 IC 写停后电流缓降，再等 2 秒复判一次，避免有效节点漏判
+			# 缺陷⑤：复判仍走 scan_peak 峰值采样，抗瞬态抖动
 			sleep 2
 			lv=$(scan_check "$base_peak")
 		fi
@@ -90,6 +102,12 @@ scan_try_node(){
 			# 仅限流不停充：不固化（避免"旁路开了还在慢慢充"），记录后继续
 			scan_log "partial node=$f off=$sv orig=$orig（仅限流，不固化）"
 			rtl=1
+		elif [ "$lv" = "3" ]; then
+			# 缺陷④：输入被切断（online=0）——该节点会切断整路输入，不是旁路，禁止固化。
+			# 明确置 rtl=3 并终止该节点，避免残留上一次循环的 rtl=1 被误记为"仅限流"
+			scan_log "input_cut node=$f off=$sv orig=$orig（切断输入，终止该节点验证）"
+			rtl=3
+			break
 		fi
 		echo "$orig" > "$f" 2>/dev/null
 		scan_lock_clear
@@ -118,6 +136,7 @@ scan_switch(){
 			return 0
 		fi
 		[ "$lv" = "1" ] && partial="$partial $f"
+		[ "$lv" = "3" ] && scan_log "skip $f（输入被切断，非旁路节点）"
 	done
 	[ -n "$partial" ] && scan_log "only_partial:${partial}（未固化）"
 	scan_log "no effective switch node"
