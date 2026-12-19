@@ -87,6 +87,9 @@ BAT_CAP_FILE=/sys/class/power_supply/battery/capacity
 BAT_CUR_FILE=/sys/class/power_supply/battery/current_now
 VOLT_NOW=/sys/class/power_supply/usb/voltage_now
 BYPASS_STATE=""
+# v78：charge_kick 失败后的重试冷却（秒）。原 300s 导致 9V 建立很慢；缩短为 90s，
+# 并允许 device.conf 覆盖（device.conf 先于此处加载，:= 只在未设置时赋默认值）
+: ${KICK_COOLDOWN:=90}
 KICK_LAST=0
 RENEG_LAST=0
 RENEG_FAIL=0
@@ -217,7 +220,21 @@ kick_handshake()
 		w=$((w+1))
 	done
 	echo "$SWITCH_OFF" > $SWITCH_NODE
-	[ "$w" -ge 12 ] && echo "kick: still $KICKV V, wait 300s" >> $MODDIR/service.log
+	# v78：成功也记日志（此前只有失败日志，无法判断何时/几次才升上 9V）
+	# 真机实测：9V 可能在写 SWITCH_OFF 之后约 3 秒才升起（断充重握手延迟），
+	# 故 ON 窗口(12s)没等到时，OFF 后再补判一次，避免误报 fail。
+	if [ "$w" -ge 12 ]; then
+		sleep 3
+		read KICKV2 < $VOLT_NOW 2>/dev/null
+		case "$KICKV2" in ''|*[!0-9]*) KICKV2=0 ;; esac
+		if [ "$KICKV2" -ge 8000000 ]; then
+			echo "$(date '+%m-%d %H:%M:%S') kick: OK ${KICKV2}µV after OFF（延迟建立）→ 旁路9V" >> $MODDIR/service.log
+		else
+			echo "$(date '+%m-%d %H:%M:%S') kick: fail still ${KICKV}µV after 12s, retry in ${KICK_COOLDOWN}s" >> $MODDIR/service.log
+		fi
+	else
+		echo "$(date '+%m-%d %H:%M:%S') kick: OK ${KICKV}µV after $((w+1))s → 旁路9V" >> $MODDIR/service.log
+	fi
 }
 # v77：直接选 PD 合同 PDO 升 9V（qcom_mmi/PM8150B 实测有效）
 # 背景：常规 reneg_pd 写 voltage_max_limit=9000000 在本机无效（只改设备侧上限，
@@ -279,7 +296,7 @@ kick_9v()
 {
 	NOW=`date +%s`
 	case "$NOW" in ''|*[!0-9]*) NOW=0 ;; esac
-	[ $((NOW - KICK_LAST)) -lt 300 ] && return
+	[ $((NOW - KICK_LAST)) -lt "$KICK_COOLDOWN" ] && return
 	KICK_LAST=$NOW
 	case "$RENEG_STYLE" in
 		qcom_limit) reneg_pd ;;
@@ -647,6 +664,9 @@ while true; do
 		RENEG_FAIL=0
 		RENEG_LAST=0
 		PDV_FAKE_LOGGED=0
+		# v78：拔线重置 kick 冷却，下次插线首轮立即尝试升压（加快 9V 建立）
+		KICK_LAST=0
+		CHG_KICK_LAST=0
 		# v77：拔线后重置 PDO 升压状态，下次插线重新请求 9V
 		PD_SEL_FAIL=0
 		PD_9V_LOCKED=0
