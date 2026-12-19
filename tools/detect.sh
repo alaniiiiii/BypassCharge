@@ -119,21 +119,11 @@ node_on_value()
 
 num() { case "$1" in ''|*[!0-9-]*) echo 0 ;; *) echo "$1" ;; esac; }
 abs() { a=$1; [ "$a" -lt 0 ] && a=$((0 - a)); echo "$a"; }
-# v80：温度快照（电池温度 + 最高热区温度），日志带温度便于排查系统温控对采样的影响
+# v80：温度快照（仅电池温度），日志带温度便于排查系统温控对采样的影响
 tsnap()
 {
 	bt=$(num "$(cat $B/temp 2>/dev/null)")
-	ct=0
-	for z in /sys/class/thermal/thermal_zone*; do
-		t=$(cat $z/type 2>/dev/null)
-		case "$t" in *usr|cpu*) ;; *) continue ;; esac
-		v=$(cat $z/temp 2>/dev/null)
-		case "$v" in ''|*[!0-9]*) continue ;; esac
-		[ "$v" -lt 15000 ] && continue
-		[ "$v" -gt 120000 ] && continue
-		[ "$v" -gt "$ct" ] && ct=$v
-	done
-	echo "batt_temp=$bt cpu_temp=$ct"
+	echo "batt_temp=$bt"
 }
 # 连续采样 3 秒，返回绝对值最大的电池电流（mA），用于抵抗瞬态抖动
 sample_peak()
@@ -542,17 +532,8 @@ find /sys/devices -maxdepth 10 \( -name '*charge_current*' -o -name '*input_curr
 	[ -f "$f" ] && log "$(ls -l "$f" 2>/dev/null | cut -c1-10) $f=$(cat "$f" 2>/dev/null | head -c 24)"
 done
 
-log "== thermal_cpu =="
+log "== thermal =="
 log "battery_temp=$(cat $B/temp 2>/dev/null)"
-for z in /sys/class/thermal/thermal_zone*; do
-	t=$(cat $z/type 2>/dev/null)
-	v=$(cat $z/temp 2>/dev/null)
-	case "$v" in ''|*[!0-9]*) continue;; esac
-	if [ "$v" -lt 15000 ] || [ "$v" -gt 120000 ]; then
-		continue
-	fi
-	log "$(basename $z) $t=$v"
-done
 
 emit_adapt 0 "$(guess_switch)" untested 0 1
 
