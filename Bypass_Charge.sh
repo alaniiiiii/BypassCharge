@@ -87,9 +87,10 @@ BAT_CAP_FILE=/sys/class/power_supply/battery/capacity
 BAT_CUR_FILE=/sys/class/power_supply/battery/current_now
 VOLT_NOW=/sys/class/power_supply/usb/voltage_now
 BYPASS_STATE=""
-# v78：charge_kick 失败后的重试冷却（秒）。原 300s 导致 9V 建立很慢；缩短为 90s，
-# 并允许 device.conf 覆盖（device.conf 先于此处加载，:= 只在未设置时赋默认值）
-: ${KICK_COOLDOWN:=90}
+# v79：charge_kick 失败后的重试冷却（秒）。一次 kick 尝试约 15s（ON 等 12s + OFF 后补判 3s），
+# 20s = 尝试 15s + 间隔约 5s；再小就接近连续重试（下限约 15s）。
+# 允许 device.conf 覆盖（device.conf 先于此处加载，:= 只在未设置时赋默认值）
+: ${KICK_COOLDOWN:=20}
 KICK_LAST=0
 RENEG_LAST=0
 RENEG_FAIL=0
@@ -210,6 +211,13 @@ kick_handshake()
 {
 	# 本口升不到 8V（7V PPS / 5V 固定档）时只会白充一段电，不动作
 	can_9v || return
+	# v79：温度门禁——电池 ≥38℃ 时不重握手，避免短冷却下频繁握手发热/卡死 voocphy
+	read KTEMP < /sys/class/power_supply/battery/temp 2>/dev/null
+	case "$KTEMP" in ''|*[!0-9]*) KTEMP=0 ;; esac
+	if [ "$KTEMP" -ge 380 ]; then
+		echo "$(date '+%m-%d %H:%M:%S') kick: skip（电池温度 ${KTEMP}≥380，暂不重握手）" >> $MODDIR/service.log
+		return
+	fi
 	echo "$SWITCH_ON" > $SWITCH_NODE
 	w=0
 	while [ $w -lt 12 ]; do
