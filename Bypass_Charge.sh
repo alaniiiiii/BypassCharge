@@ -99,6 +99,21 @@ TICK_N=0
 STOP_FAIL_N=0
 SCAN_LAST=0
 SWITCH_SCAN_DONE=""
+# v77：PD PHY select_pdo 直选 9V 合同（PM8150B 实测：写 "<src_cap_id> 2" 旁路态可升 9V）
+PD_SEL=""; PD_SRCCAP=""; PD_PDO2=""
+PD_SEL_LAST=0
+PD_SEL_FAIL=0
+PD_9V_LOCKED=0
+# 启动时发现一次 PD PHY 节点并缓存（find 约 0.14s，不在每个 tick 重复）
+{
+	_d=$(find /sys/devices -name select_pdo 2>/dev/null | head -1)
+	if [ -n "$_d" ]; then
+		PD_SEL=$_d
+		PD_DIR=${_d%/*}
+		[ -r "$PD_DIR/src_cap_id" ] && PD_SRCCAP=$PD_DIR/src_cap_id
+		[ -r "$PD_DIR/pdo2" ] && PD_PDO2=$PD_DIR/pdo2
+	fi
+}
 # 9V 踢眠：充电后重新握手/触发 PD 升档，在电压升到 8V+ 的瞬间切断充电，
 # 适配器合同停在高压档，实现 9V 旁路。参数 1 表示即使已在 6.5V 以上也强制重握手
 # 高通 PD 机型：先把 voltage_max_limit 压到 9V，否则默认会一直停在 5V 档
@@ -203,6 +218,61 @@ kick_handshake()
 	done
 	echo "$SWITCH_OFF" > $SWITCH_NODE
 	[ "$w" -ge 12 ] && echo "kick: still $KICKV V, wait 300s" >> $MODDIR/service.log
+}
+# v77：直接选 PD 合同 PDO 升 9V（qcom_mmi/PM8150B 实测有效）
+# 背景：常规 reneg_pd 写 voltage_max_limit=9000000 在本机无效（只改设备侧上限，
+# 不主动请求适配器换档）。真机证明写 PD PHY 的 select_pdo="<src_cap_id> 2" 可在
+# 旁路态把合同从 5V 切到 PDO2(9V)，且电池电流仍近 0（真旁路保持）。
+# src_cap_id 动态读节点，PDO2 电压需核对为 9V（不同适配器 PDO 顺序不同）。
+pd_select_9v()
+{
+	[ -n "$PD_SEL" ] && [ -w "$PD_SEL" ] || return 1
+	[ -n "$PD_SRCCAP" ] || return 1
+	[ "$PD_SEL_FAIL" -ge 3 ] && return 1
+	NOW=`date +%s`
+	case "$NOW" in ''|*[!0-9]*) NOW=0 ;; esac
+	[ $((NOW - PD_SEL_LAST)) -lt 60 ] && return 1
+	PD_SEL_LAST=$NOW
+	# 核对 PDO2 是否为 9V：pdo2 原始 32 位，电压在 bit10-19，单位 50mV
+	if [ -n "$PD_PDO2" ]; then
+		P2=`cat $PD_PDO2 2>/dev/null`
+		case "$P2" in ''|*[!0-9a-fA-F]*) P2=0 ;; esac
+		# 十六进制转十进制后取 (v>>10)&0x3FF * 50mV；sh 用 printf 转
+		P2DEC=$((16#$P2)) 2>/dev/null || P2DEC=0
+		P2MV=$(( ((P2DEC >> 10) & 0x3FF) * 50 )) 2>/dev/null || P2MV=0
+		# 非 9V 档（允许 8.5~9.5V）则放弃，避免选错档位
+		if [ "$P2MV" -lt 8500 ] || [ "$P2MV" -gt 9500 ]; then
+			echo "$(date '+%m-%d %H:%M:%S') pd_select: PDO2=${P2MV}mV 非9V档，跳过" >> $MODDIR/service.log
+			PD_SEL_FAIL=3
+			return 1
+		fi
+	fi
+	SCID=$(cat $PD_SRCCAP 2>/dev/null | tr -d '\r\n')
+	case "$SCID" in ''|*[!0-9]*) return 1 ;; esac
+	# 关键：旁路态下先确保停充开关为 OFF（真实旁路），再请求 9V
+	echo "$SWITCH_OFF" > $SWITCH_NODE 2>/dev/null
+	echo "$SCID 2" > $PD_SEL 2>/dev/null || { PD_SEL_FAIL=$((PD_SEL_FAIL+1)); return 1; }
+	# 轮询等合同升到 9V（pd_voltage_max ≥ 8.5V）
+	w=0
+	OK=0
+	while [ $w -lt 8 ]; do
+		sleep 1
+		PV=$(cat $U_PS/pd_voltage_max 2>/dev/null)
+		case "$PV" in ''|*[!0-9]*) PV=0 ;; esac
+		if [ "$PV" -ge 8500000 ]; then OK=1; break; fi
+		w=$((w+1))
+	done
+	if [ "$OK" = "1" ]; then
+		PD_SEL_FAIL=0
+		PD_9V_LOCKED=1
+		echo "$(date '+%m-%d %H:%M:%S') pd_select: OK src=$SCID pdo=2 pdv=$PV（旁路9V）" >> $MODDIR/service.log
+		return 0
+	fi
+	PD_SEL_FAIL=$((PD_SEL_FAIL+1))
+	echo "$(date '+%m-%d %H:%M:%S') pd_select: fail#$PD_SEL_FAIL src=$SCID pdv=$PV" >> $MODDIR/service.log
+	# 失败回退：写回 5V 合同，避免停在不确定档位
+	echo "$SCID 1" > $PD_SEL 2>/dev/null
+	return 1
 }
 # 重协商调度：所有「拉回高压档」动作的唯一入口，按画像策略分发
 kick_9v()
@@ -316,6 +386,11 @@ bypass_tick()
 	else
 		[ "$BYPASS_CHARGE_OPTION" == "3" ] && STOP_FAIL_N=0
 	fi
+	# v77：已升 9V 但电压掉回 5V（适配器重协商/瞬断）→ 解锁，下轮重新请求
+	if [ "$PD_9V_LOCKED" = "1" ] && [ "$VOLT" -lt 7500000 ]; then
+		PD_9V_LOCKED=0
+		PD_SEL_FAIL=0
+	fi
 	NEEDKICK=0
 	DRAINKICK=0
 	[ "$VOLT" -lt 7500000 ] && NEEDKICK=1
@@ -325,12 +400,20 @@ bypass_tick()
 	else
 		DRAIN_TICKS=0
 	fi
-	if [ "$DRAINKICK" == "1" ]; then
-		kick_9v
-		DRAIN_TICKS=0
-	elif [ "$NEEDKICK" == "1" ]; then
-		kick_9v
-		DRAIN_TICKS=0
+	# v77：qcom_mmi 家族优先用 select_pdo 直选 9V 合同（真机验证旁路态有效且保持真旁路），
+	# 失败再回退原 kick_9v（limit 跳变/断充重握手）
+	KICKED=0
+	if [ "$PD_FAMILY" = "qcom_mmi" ] && [ -n "$PD_SEL" ] && [ "$PD_9V_LOCKED" != "1" ]; then
+		pd_select_9v && KICKED=1
+	fi
+	if [ "$KICKED" != "1" ]; then
+		if [ "$DRAINKICK" == "1" ]; then
+			kick_9v
+			DRAIN_TICKS=0
+		elif [ "$NEEDKICK" == "1" ]; then
+			kick_9v
+			DRAIN_TICKS=0
+		fi
 	fi
 }
 set_sys_def_scaling_governor()
@@ -564,6 +647,9 @@ while true; do
 		RENEG_FAIL=0
 		RENEG_LAST=0
 		PDV_FAKE_LOGGED=0
+		# v77：拔线后重置 PDO 升压状态，下次插线重新请求 9V
+		PD_SEL_FAIL=0
+		PD_9V_LOCKED=0
 		# 旁路停充失效扫描状态同步重置（v71）
 		STOP_FAIL_N=0
 		SWITCH_SCAN_DONE=""
