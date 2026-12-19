@@ -90,6 +90,8 @@ BYPASS_STATE=""
 KICK_LAST=0
 RENEG_LAST=0
 RENEG_FAIL=0
+PDV_OK_TICKS=0
+PDV_FAKE_LOGGED=0
 DRAIN_TICKS=0
 RECOVER_LAST=0
 CHG_LOW_TICKS=0
@@ -168,12 +170,24 @@ pd_watchdog()
 	fi
 	# 合同看门狗：只信 PDV_NODE（协商结果）；无该节点的机型跳过，走电压看门狗
 	[ -n "$PDV_NODE" ] || return
+	# v75 修复 #2：HVDCP/QC 适配器上 pd_voltage_max 是假合同节点（恒报 5V，不反映真实电压档），
+	# 会导致"合同卡低压"误判 + 无限重协商（issue #2，K20 Pro Premium real_type=USB_HVDCP_3）。
+	# 识别到 QC 适配器时停用合同看门狗，改由旁路态电压看门狗（voltage_now）兜底。
+	RT=$(cat $U_PS/real_type 2>/dev/null)
+	case "$RT" in
+		*HVDCP*|*QC*|*QC3*|*QC2*)
+			[ "$PDV_FAKE_LOGGED" = "1" ] || { echo "$(date '+%m-%d %H:%M:%S') pd_watchdog: real_type=$RT 为 QC/HVDCP 适配器，pd_voltage_max 不可信，停用合同看门狗" >> $MODDIR/service.log; PDV_FAKE_LOGGED=1; }
+			return 0 ;;
+	esac
 	PDV=`cat $PDV_NODE 2>/dev/null`
 	case "$PDV" in ''|*[!0-9]*) PDV=0 ;; esac
 	if [ "$PDV" -gt 0 ] && [ "$PDV" -lt "$PDV_MIN_OK" ]; then
 		[ "$RENEG_STYLE" != "none" ] && reneg_pd
 	elif [ "$PDV" -ge "$PDV_MIN_OK" ]; then
-		RENEG_FAIL=0
+		# v75 修复 #2：仅当连续多次读到高压才清零失败计数，避免 reneg_pd 写 limit 跳变
+		# 瞬间 pd_voltage_max 抖动到高压导致 RENEG_FAIL 被误清零、重协商无限循环
+		PDV_OK_TICKS=$((PDV_OK_TICKS+1))
+		[ "$PDV_OK_TICKS" -ge 5 ] && { RENEG_FAIL=0; PDV_OK_TICKS=0; }
 	fi
 }
 # 断充重握手策略主体（charge_kick，SVOOC/voocphy 机型）
@@ -552,6 +566,8 @@ while true; do
 		# 拔线后重置 PD 重协商计数：下次插拔允许重新尝试
 		RENEG_FAIL=0
 		RENEG_LAST=0
+		PDV_OK_TICKS=0
+		PDV_FAKE_LOGGED=0
 		# 旁路停充失效扫描状态同步重置（v71）
 		STOP_FAIL_N=0
 		SWITCH_SCAN_DONE=""
