@@ -276,7 +276,7 @@ function run(cmd,ms){
     return execOnce(m,cmd,t);
   });
 }
-var PAGE_VER='82';
+var PAGE_VER='83';
 function plog(s){run('echo '+String(s).replace(/ /g,'_')+' >> /sdcard/Download/panglu_probe.log');}
 function setText(id,t){var e=$(id);if(e){e.textContent=t;}}
 window.onerror=function(m,src,line){plog('js_error_L'+(line||0)+'_'+String(m).replace(/ /g,'_'));};
@@ -340,7 +340,8 @@ $('btnMntCopy').onclick=function(){
   if(!MNT_LOG){return;}
   copyText(MNT_LOG,function(ok){setText('mntSub',ok?'日志已复制':'复制失败，请长按日志手动选择');});
 };
-mntRun();
+/* v83：mntRun() 挪到脚本末尾（首屏数据加载之后再跑自检）——原先它在最前，
+   1.16 上 mount_check.sh 曾耗时 10s，串行 exec 下会把版本/实时数据全堵住 */
 
 /* ===== 诊断报告（tools/diag.sh 只读收集） ===== */
 var DIAG_LOG='';
@@ -697,6 +698,8 @@ function initZones(){
 initZones();
 setInterval(function(){ if(!document.hidden){ tick(); } },2000);
 document.addEventListener('visibilitychange',function(){ if(!document.hidden){ tick(); } });
+/* v83：自检放最后执行（见上），保证首屏数据先加载 */
+mntRun();
 </script>
 </body>
 </html>

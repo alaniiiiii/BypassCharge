@@ -124,11 +124,14 @@ if [ -f "$M/switch.conf" ]; then
 fi
 
 # 8. 后台脚本
+# v83：/proc 逐进程 cat 在进程多的机型上极慢（1.16 实测 10.2s / 967 进程），
+# 改用 pgrep（无 pgrep 时回退 grep -l）；匹配模式用 [.] 避免命中自身命令行
 RUN=0
-for p in /proc/[0-9]*; do
-	c=$(cat "$p/cmdline" 2>/dev/null | tr '\0' ' ')
-	case "$c" in *Bypass_Charge.sh*) RUN=1; break ;; esac
-done
+if command -v pgrep >/dev/null 2>&1; then
+	pgrep -f '[B]ypass_Charge[.]sh' >/dev/null 2>&1 && RUN=1
+else
+	grep -ls 'Bypass_Charge[.]sh' /proc/[0-9]*/cmdline 2>/dev/null | head -1 | grep -q . && RUN=1
+fi
 if [ "$RUN" = 1 ]; then
 	ok "Bypass_Charge.sh 正在运行"
 else
