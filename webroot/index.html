@@ -167,7 +167,7 @@ pre{max-height:250px;overflow:auto;background:var(--bg);border-radius:10px;paddi
 
 <div class="card">
   <div class="cell" style="border:none">
-    <div><div class="k">旁路检测</div><div class="sub" id="detSub">必须插线；按提示拔插后自动验证节点</div></div>
+    <div><div class="k">旁路检测</div><div class="sub" id="detSub">必须插线；按提示拔插后自动完成检测+验证（电池≥38℃会暂停）</div></div>
     <button class="btn mini" id="btnDetect">开始</button>
   </div>
 </div>
@@ -179,16 +179,6 @@ pre{max-height:250px;overflow:auto;background:var(--bg);border-radius:10px;paddi
   <button class="btn" id="btnDetectGo" style="display:none">开始检测</button>
   <button class="btn" id="btnCopy" style="display:none">复制报告</button>
   <button class="btn" id="btnCancel" style="background:transparent;color:var(--dim)">关闭</button>
-</div>
-
-<div class="card">
-  <div class="cell">
-    <div>
-      <div class="k">自动验证节点</div>
-      <div class="sub">默认开启：旁路检测完成后直接验证开关节点，不再询问（会短暂停充最多 3 次）</div>
-    </div>
-    <div class="switch" id="swAuto"></div>
-  </div>
 </div>
 
 <div class="card">
@@ -211,14 +201,6 @@ pre{max-height:250px;overflow:auto;background:var(--bg);border-radius:10px;paddi
   </div>
 </div>
 
-<div class="busy" id="confirm">
-  <div class="busyCard">
-    <div class="confirmTitle">验证开关节点？</div>
-    <div class="confirmText" id="confirmText">会临时停充最多 3 次、每次约 3 秒，随后立即写回原值。</div>
-    <button class="btn" id="btnProbeOk" style="margin-top:16px">确认验证</button>
-    <button class="btn" id="btnProbeCancel" style="background:transparent;color:var(--dim)">取消</button>
-  </div>
-</div>
 <script>
 var $=function(id){return document.getElementById(id)};
 /* 执行通道自动探测：兼容 同步返回 / {stdout} / Promise / 回调式(ksu.exec(cmd,{},cbName)) */
@@ -294,7 +276,7 @@ function run(cmd,ms){
     return execOnce(m,cmd,t);
   });
 }
-var PAGE_VER='81';
+var PAGE_VER='82';
 function plog(s){run('echo '+String(s).replace(/ /g,'_')+' >> /sdcard/Download/panglu_probe.log');}
 function setText(id,t){var e=$(id);if(e){e.textContent=t;}}
 window.onerror=function(m,src,line){plog('js_error_L'+(line||0)+'_'+String(m).replace(/ /g,'_'));};
@@ -418,20 +400,6 @@ run('cat /data/adb/modules/panglu/module.prop').then(function(t){
     e.textContent='v'+PAGE_VER;
   }
 });
-var AUTO_VERIFY=true;
-function loadAuto(){
-  run('cat /data/adb/modules/panglu/settings.conf').then(function(t){
-    /* v80：默认开启——缺省/无 auto_verify 键时按 Y 处理，仅显式 auto_verify=N 才关闭 */
-    AUTO_VERIFY=((t||'').indexOf('auto_verify=N')<0);
-    $('swAuto').className='switch'+(AUTO_VERIFY?' on':'');
-  });
-}
-loadAuto();
-$('swAuto').onclick=function(){
-  AUTO_VERIFY=!AUTO_VERIFY;
-  $('swAuto').className='switch'+(AUTO_VERIFY?' on':'');
-  run(cfg('auto_verify',AUTO_VERIFY?'Y':'N'));
-};
 var BASE_CMD='F=/sys/class/oplus_chg/battery/mmi_charging_enable; G=/sys/class/oplus_chg/usb/fast_chg_type; M=oplus; if [ ! -f $F ]; then F=/sys/class/power_supply/battery/charging_enabled; G=/sys/class/power_supply/usb/quick_charge_type; M=pd; fi; U=/sys/class/power_supply/usb; B=/sys/class/power_supply/battery; ON=$(cat $U/online 2>/dev/null); V=$(cat $U/voltage_now 2>/dev/null); I=$(cat $U/input_current_now 2>/dev/null || cat $U/current_now 2>/dev/null); CE=$(cat $F 2>/dev/null); QC=$(cat $G 2>/dev/null); RT=$(cat $U/real_type 2>/dev/null); CAP=$(cat $B/capacity 2>/dev/null); BT=$(cat $B/temp 2>/dev/null); BI=$(cat $B/current_now 2>/dev/null); LOW=$(getprop suto.bypass_charge_battery_low); HIGH=$(getprop suto.bypass_charge_battery_high); BYP=$(getprop suto.bypass_charge); echo online=$ON; echo v=$V; echo i=$I; echo ce=$CE; echo qc=$QC; echo mode=$M; echo rt=$RT; echo cap=$CAP; echo btemp=$BT; echo bi=$BI; echo low=$LOW; echo high=$HIGH; echo bypass=$BYP';
 var CT_ZONES=[];
 function buildCmd(){
@@ -496,7 +464,7 @@ function tick(){
     $('sw').className='switch'+(on?' on':'');
     $('swSub').textContent='需要充满电时关闭';
     $('btnDetect').className='btn mini'+(ON===1?'':' off');
-    $('detSub').textContent=ON===1?'必须插线；按提示拔插后自动验证节点':'未检测到充电线，必须插线后才能开始';
+    $('detSub').textContent=ON===1?'必须插线；按提示拔插后自动完成检测+验证（电池≥38℃会暂停）':'未检测到充电线，必须插线后才能开始';
     if(document.activeElement!==$('high')&&D.high!==undefined){$('high').value=D.high;}
     if(document.activeElement!==$('low')&&D.low!==undefined){$('low').value=D.low;}
   });
@@ -527,7 +495,6 @@ function detReset(){
   detRunning=false;
   if(detTimer){clearInterval(detTimer);detTimer=0;}
   busyHide();
-  confirmHide();
   resHide();
   $('btnDetectGo').style.display='none';
   $('btnCopy').style.display='none';
@@ -536,13 +503,11 @@ function busyShow(t){$('busySub').textContent=t;$('busy').className='busy show';
 function busyHide(){$('busy').className='busy';}
 function resShow(msg,cls){$('detResult').textContent=msg;$('detResult').className='tip show '+(cls||'');}
 function resHide(){$('detResult').textContent='';$('detResult').className='tip';}
-function confirmShow(){$('confirm').className='busy show';}
-function confirmHide(){$('confirm').className='busy';}
 function detSay(t){busyShow(t);detStep(t);}
 function detProbe(){
-  return run('U=/sys/class/power_supply/usb; F=/sys/class/oplus_chg/battery/mmi_charging_enable; [ -f $F ] || F=/sys/class/power_supply/battery/charging_enabled; echo $(cat $U/online 2>/dev/null); echo $(cat $U/voltage_now 2>/dev/null); echo $(cat $F 2>/dev/null)').then(function(t){
+  return run('U=/sys/class/power_supply/usb; F=/sys/class/oplus_chg/battery/mmi_charging_enable; [ -f $F ] || F=/sys/class/power_supply/battery/charging_enabled; echo $(cat $U/online 2>/dev/null); echo $(cat $U/voltage_now 2>/dev/null); echo $(cat $F 2>/dev/null); echo $(cat /sys/class/power_supply/battery/temp 2>/dev/null)').then(function(t){
     var a=(t||'').trim().split('\n');
-    return {online:parseInt(a[0]),vbus:parseInt(a[1]),sw:(a[2]||'').trim()};
+    return {online:parseInt(a[0]),vbus:parseInt(a[1]),sw:(a[2]||'').trim(),temp:parseInt(a[3])||0};
   });
 }
 function detAbort(msg){
@@ -579,27 +544,15 @@ function detCollect(){
       $('detectLog').textContent=detReport;
       detStep('采集完成，报告已写入 '+path);
       busyHide();
-      detRunning=false;
-      $('btnCopy').textContent='复制报告（未验证）';
-      $('btnCopy').style.display='block';
-      plog('collect_done_auto_'+(AUTO_VERIFY?'Y':'N'));
-      setText('confirmText','节点清单、权限、当前值、协议已记录。是否继续验证开关节点？会临时停充最多 3 次、每次约 3 秒，随后立即写回原值，期间请不要操作充电线。');
-      setText('ver','v'+PAGE_VER+' · auto='+(AUTO_VERIFY?'Y':'N'));
-      if(AUTO_VERIFY){
-        detStep('采集完成，按「自动验证」设置开始验证节点…');
-        detVerify();
-      }else{
-        confirmShow();
-        setTimeout(function(){
-          if(!detRunning && $('confirm').className.indexOf('show')<0){confirmShow();}
-        },4000);
-      }
+      plog('collect_done');
+      /* v82：旁路检测强制包含节点验证——采集完直接验证，不再询问；验证完成前不提供复制 */
+      detStep('采集完成，自动开始验证开关节点（会短暂停充最多 3 次）…');
+      detVerify();
     });
   });
 }
 function detVerify(){
   detRunning=true;
-  confirmHide();
   plog('probe_start');
   var t0=Date.now();
   detSay('正在验证开关节点…（约需 40~90 秒，请勿操作充电线）');
@@ -623,6 +576,15 @@ function detVerify(){
       var skip='';
       var m=detReport.match(/TEST SKIP reason=([^\s（]+)/);
       if(m){skip=m[1];}
+      /* v82：验证被跳过（如电池≥38℃/输入离线）→ 不给复制按钮，提示处理后重新检测，避免流出未验证报告 */
+      if(skip){
+        resShow('未完成节点验证（'+(skip==='battery_hot'?'电池温度超过 38℃':'输入异常')+'）：请处理后重新检测','warn');
+        detStep('验证被跳过（原因：'+skip+'）——未生成已验证报告，请降温/插好线后重新检测');
+        busyHide();
+        plog('probe_skip_'+(skip||'none'));
+        detRunning=false;
+        return;
+      }
       if(res==='FOUND_BYPASS'){
         resShow('已找到旁路节点：'+sw+'（写入 0 后电池电流≈0，且可恢复）','ok');
         detStep('验证完成：已找到可用旁路节点');
@@ -630,27 +592,17 @@ function detVerify(){
         resShow('找到可停充节点（非真旁路）：'+sw+'，关断后仍有残余电流','warn');
         detStep('验证完成：找到限制型节点，建议复核');
       }else{
-        resShow('未找到可用的旁路节点'+(skip?('（原因：'+skip+'）'):(eff?('（结果：'+eff+'）'):''))+'，报告已保留，可复制','bad');
+        resShow('未找到可用的旁路节点'+(eff?('（结果：'+eff+'）'):'')+'，报告已保留，可复制','bad');
         detStep('验证完成：未找到旁路节点');
       }
       busyHide();
       $('btnCopy').textContent='复制报告';
       $('btnCopy').style.display='block';
-      plog('probe_end result='+(res||'none')+(skip?(' skip='+skip):''));
+      plog('probe_end result='+(res||'none'));
       detRunning=false;
     });
   });
 }
-$('btnProbeOk').onclick=function(){
-  if(detRunning){return;}
-  plog('confirm_ok');
-  detVerify();
-};
-$('btnProbeCancel').onclick=function(){
-  confirmHide();
-  plog('confirm_cancel');
-  detStep('已跳过验证（报告里的 adapt_switch 为命名推断，仍可用）');
-};
 $('btnDetect').onclick=function(){
   if(num('online')!==1){
     $('detectPanel').style.display='block';
@@ -670,31 +622,43 @@ $('btnDetect').onclick=function(){
 $('btnDetectGo').onclick=function(){
   if(detRunning){return;}
   if(num('online')!==1){detStep('未检测到充电线：必须插上充电线后才能开始检测');return;}
-  detRunning=true;
-  $('btnDetectGo').style.display='none';
-  detSay('正在确认充电基线…');
-  run(DET_SH+' base').then(function(){
-    detProbe().then(function(s){
-      if(!detRunning){return;}
-      if(!(s.online===1)||!(s.vbus>=4000000)){
-        detAbort('基线无效：未读到稳定供电（online='+s.online+' vbus='+s.vbus+'），请插好线重试');
-        return;
-      }
-      detWait(30,function(l){return '基线有效（'+((s.vbus/1e6).toFixed(2))+'V）。请拔掉充电线（剩余 '+l+' 秒）';},
-        function(x){return x.online===0;},
-        function(){
-          detSay('已检测到拔线，请重新插上充电线…');
-          detWait(30,function(l){return '已检测到拔线，请重新插上充电线（剩余 '+l+' 秒）';},
-            function(x){return x.online===1;},
-            function(){detSay('已检测到插线，开始采集…');detCollect();},
-            function(){detAbort('未检测到插线，已取消（未采集节点数据）');});
-        },
-        function(){detAbort('未检测到拔线，已取消（未采集节点数据）');});
+  /* v82：检测前电池温度门槛（与 detect.sh probe 的 38℃ 门槛一致）——温度高时系统温控会干扰采集数据 */
+  detProbe().then(function(s0){
+    var t0=(s0.temp/10).toFixed(1);
+    if(s0.temp>=380){
+      detStep('电池温度 '+t0+'℃ 偏高（≥38℃）：系统温控会干扰采集数据，请降温后再检测');
+      resShow('电池温度 '+t0+'℃ 超过 38℃ 门槛，已暂停检测；请降温到 38℃ 以下再试','warn');
+      return;
+    }
+    detRunning=true;
+    $('btnDetectGo').style.display='none';
+    resHide();
+    detSay('正在确认充电基线（电池 '+t0+'℃）…');
+    run(DET_SH+' base').then(function(){
+      detProbe().then(function(s){
+        if(!detRunning){return;}
+        if(!(s.online===1)||!(s.vbus>=4000000)){
+          detAbort('基线无效：未读到稳定供电（online='+s.online+' vbus='+s.vbus+'），请插好线重试');
+          return;
+        }
+        detWait(30,function(l){return '基线有效（'+((s.vbus/1e6).toFixed(2))+'V，电池 '+((s.temp/10).toFixed(1))+'℃）。请拔掉充电线（剩余 '+l+' 秒）';},
+          function(x){return x.online===0;},
+          function(){
+            detSay('已检测到拔线，请重新插上充电线…');
+            detWait(30,function(l){return '已检测到拔线，请重新插上充电线（剩余 '+l+' 秒）';},
+              function(x){return x.online===1;},
+              function(){detSay('已检测到插线，开始采集…');detCollect();},
+              function(){detAbort('未检测到插线，已取消（未采集节点数据）');});
+          },
+          function(){detAbort('未检测到拔线，已取消（未采集节点数据）');});
+      });
     });
   });
 };
 $('btnCopy').onclick=function(){
   if(!detReport){return;}
+  /* v82：报告必须已完成节点验证（含 == test == 段）才允许复制，避免流出未验证报告 */
+  if(detReport.indexOf('== test ==')<0){detStep('报告尚未完成节点验证，暂不能复制');return;}
   var done=function(){detStep('报告已复制');};
   var fallback=function(){
     try{
