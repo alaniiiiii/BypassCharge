@@ -231,16 +231,23 @@ kick_handshake()
 	done
 	echo "$SWITCH_OFF" > $SWITCH_NODE
 	# v78：成功也记日志（此前只有失败日志，无法判断何时/几次才升上 9V）
-	# 真机实测：9V 可能在写 SWITCH_OFF 之后约 3 秒才升起（断充重握手延迟），
-	# 故 ON 窗口(12s)没等到时，OFF 后再补判一次，避免误报 fail。
+	# v81：OFF 后轮询最多 8s（原固定 sleep 3）。真机（1.17）日志：9V 常在写 SWITCH_OFF 后
+	# 4~5s 才升起（21:13:15 OFF → 21:13:20 升 9V），3s 窗口会漏判成功（无 OK 日志），
+	# 且 fail 后紧接着下一次 ON 可能打断升压。
 	if [ "$w" -ge 12 ]; then
-		sleep 3
-		read KICKV2 < $VOLT_NOW 2>/dev/null
-		case "$KICKV2" in ''|*[!0-9]*) KICKV2=0 ;; esac
+		w2=0
+		KICKV2=0
+		while [ $w2 -lt 8 ]; do
+			sleep 1
+			read KICKV2 < $VOLT_NOW 2>/dev/null
+			case "$KICKV2" in ''|*[!0-9]*) KICKV2=0 ;; esac
+			[ "$KICKV2" -ge 8000000 ] && break
+			w2=$((w2+1))
+		done
 		if [ "$KICKV2" -ge 8000000 ]; then
-			echo "$(date '+%m-%d %H:%M:%S') kick: OK ${KICKV2}µV after OFF（延迟建立）→ 旁路9V temp=$(tnow)" >> $MODDIR/service.log
+			echo "$(date '+%m-%d %H:%M:%S') kick: OK ${KICKV2}µV after OFF+$((w2+1))s（延迟建立）→ 旁路9V temp=$(tnow)" >> $MODDIR/service.log
 		else
-			echo "$(date '+%m-%d %H:%M:%S') kick: fail still ${KICKV}µV after 12s, retry in ${KICK_COOLDOWN}s temp=$(tnow)" >> $MODDIR/service.log
+			echo "$(date '+%m-%d %H:%M:%S') kick: fail still ${KICKV}µV (ON 12s+OFF 8s), retry in ${KICK_COOLDOWN}s temp=$(tnow)" >> $MODDIR/service.log
 		fi
 	else
 		echo "$(date '+%m-%d %H:%M:%S') kick: OK ${KICKV}µV after $((w+1))s → 旁路9V temp=$(tnow)" >> $MODDIR/service.log
