@@ -1,6 +1,6 @@
 id=panglu
 name=旁路充电
-version=83
-versionCode=83
+version=84
+versionCode=84
 author=alanii
-description=多机型 9V 真旁路；WebUI 开关旁路/设置电量区间（恢复下限最低 65%）/显示电池与 CPU 温度（页面单文件内联，秒开）
+description=多机型 9V 真旁路；restrict_chg 启动优先验证并设为默认节点；WebUI 开关旁路/设置电量区间（恢复下限最低 65%）/显示电池温度（页面单文件内联，秒开）

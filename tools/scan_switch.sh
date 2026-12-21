@@ -142,3 +142,49 @@ scan_switch(){
 	scan_log "no effective switch node"
 	return 1
 }
+
+# v84: 启动优先验证 restrict_chg 是否为真停充节点（不依赖默认节点先失效）。
+# 调用时机：插电后默认节点已写 ON（充电态）、进入旁路之前的首次插拔周期。
+# 流程：测充电基线 |ibat| → 写 restrict_chg=1 → scan_check 判定真停充 → 恢复原值。
+# 命中则固化 switch.conf（sw_off=1/sw_on=原值）并把旧默认节点写回停充态；
+# 未通过则恢复现状、不改任何已固化配置，主脚本继续用默认节点。
+# 返回 0=命中（SCAN_FOUND_* 有效）；1=跳过/未通过。
+probe_restrict_chg(){
+	RV=/sys/class/qcom-battery/restrict_chg
+	[ -f "$SCAN_MODDIR/switch.conf" ] && return 1   # 已有固化节点：不重复验证
+	[ -w "$RV" ] || return 1                        # 节点不存在/不可写：跳过
+	onl=$(cat $SCAN_U/online 2>/dev/null)
+	[ "$onl" = "1" ] || return 1                    # 未插电：无法测基线
+	DEF=$SWITCH_NODE
+	# 默认节点此时为 ON（充电态），等基线电流稳定
+	sleep 3
+	bp=$(scan_abs "$(scan_peak)")
+	case "$bp" in ''|*[!0-9]*) bp=0 ;; esac
+	if [ "$bp" -lt 200 ]; then
+		scan_log "probe: 基线电流不足(${bp}mA)，跳过 restrict_chg 验证"
+		return 1
+	fi
+	r_orig=$(cat "$RV" 2>/dev/null | tr -d '\n\t ')
+	case "$r_orig" in ''|*[!0-9]*) r_orig=0 ;; esac
+	echo 1 > "$RV" 2>/dev/null || return 1
+	scan_lock_write "$RV" "$r_orig"
+	sleep 3
+	lv=$(scan_check "$bp")
+	# 恢复：restrict_chg 回原值，清扫描锁
+	echo "$r_orig" > "$RV" 2>/dev/null
+	scan_lock_clear
+	if [ "$lv" = "2" ]; then
+		# 旧默认节点写回停充态，避免与 restrict_chg 同时处于充电态造成冲突
+		[ -n "$DEF" ] && [ -w "$DEF" ] && echo 0 > "$DEF" 2>/dev/null
+		{
+			echo "sw_node=$RV"
+			echo "sw_off=1"
+			echo "sw_on=$r_orig"
+		} > "$SCAN_MODDIR/switch.conf"
+		SCAN_FOUND_NODE=$RV; SCAN_FOUND_OFF=1; SCAN_FOUND_ON=$r_orig
+		scan_log "probe: restrict_chg 真停充(baseline=${bp}mA)，固化为默认节点"
+		return 0
+	fi
+	scan_log "probe: restrict_chg 未通过(lv=$lv, baseline=${bp}mA)，保持默认节点"
+	return 1
+}

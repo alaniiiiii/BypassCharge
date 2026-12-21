@@ -105,6 +105,8 @@ TICK_N=0
 STOP_FAIL_N=0
 SCAN_LAST=0
 SWITCH_SCAN_DONE=""
+# v84：restrict_chg 启动优先验证只做一次（首次插拔周期），拔线后重置
+RESTRICT_PROBE_DONE=""
 # v77：PD PHY select_pdo 直选 9V 合同（PM8150B 实测：写 "<src_cap_id> 2" 旁路态可升 9V）
 PD_SEL=""; PD_SRCCAP=""; PD_PDO2=""
 PD_SEL_LAST=0
@@ -649,6 +651,23 @@ while true; do
 		# 插上即跑一次合同看门狗：qcom_limit 家族若合同卡 5V，会直接 limit 跳变拉回高压档
 		pd_watchdog
 		echo "$SWITCH_ON" > $SWITCH_NODE
+		# v84：启动优先验证 restrict_chg 是否为真停充节点（真机已验证可真旁路）。
+		# 只在首次插拔周期、无固化 switch.conf 时做一次；验证会短暂写停充再恢复，
+		# 放在 9V 等待之前，避免打断高压档协商。命中则切换默认节点并固化。
+		if [ "$RESTRICT_PROBE_DONE" != "1" ] && [ ! -f "$MODDIR/switch.conf" ]; then
+			RESTRICT_PROBE_DONE=1
+			SCAN_FOUND_NODE=""; SCAN_FOUND_OFF=""; SCAN_FOUND_ON=""
+			probe_restrict_chg
+			if [ -n "$SCAN_FOUND_NODE" ]; then
+				SWITCH_NODE=$SCAN_FOUND_NODE
+				SWITCH_OFF=$SCAN_FOUND_OFF
+				SWITCH_ON=$SCAN_FOUND_ON
+				sw_node=$SCAN_FOUND_NODE; sw_off=$SCAN_FOUND_OFF; sw_on=$SCAN_FOUND_ON
+				echo "$(date '+%m-%d %H:%M:%S') profile: restrict_chg probe hit → switch=$SWITCH_NODE off=$SWITCH_OFF on=$SWITCH_ON temp=$(tnow)" >> $MODDIR/service.log
+				# 节点已切到 restrict_chg，重新写 ON 恢复充电后继续走 9V 协商
+				echo "$SWITCH_ON" > $SWITCH_NODE
+			fi
+		fi
 		# 非 qcom_limit 家族：给 PD 最多 12 秒自然升档（升不到 8V 直接进旁路，
 		# 由旁路态电压看门狗兜底）；qcom_limit 已由上面跳变修复，无需傻等
 		if [ "$RENEG_STYLE" != "qcom_limit" ] && can_9v; then
@@ -690,6 +709,8 @@ while true; do
 		# 旁路停充失效扫描状态同步重置（v71）
 		STOP_FAIL_N=0
 		SWITCH_SCAN_DONE=""
+		# v84：拔线后允许下次插线重新验证 restrict_chg
+		RESTRICT_PROBE_DONE=""
 		# 扫描中断恢复保险（v72）：把被试节点写回原值并清锁
 		scan_recover
 		# 固化节点已消失则清掉 switch.conf，下次插线由确认逻辑重新扫描
