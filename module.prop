@@ -1,6 +1,6 @@
 id=panglu
 name=旁路充电
-version=85
-versionCode=85
+version=86
+versionCode=86
 author=alanii
-description=多机型 9V 真旁路；restrict_chg 旁路态验证选中即固化；检测报告可生成适配配置；kick 提速；WebUI 开关旁路/设置电量区间/显示电池温度（页面单文件内联，秒开）
+description=多机型 9V 真旁路；检测报告可生成适配配置；kick 提速；WebUI 开关旁路/设置电量区间/显示电池温度（页面单文件内联，秒开）

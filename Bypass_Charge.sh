@@ -397,24 +397,10 @@ bypass_tick()
 	charge_stop
 	CHG_LOW_TICKS=0
 
-	# v85：9V 已建立（旁路态、电压≥8V）后再验证 restrict_chg，条件与真机成功验证一致。
-	# 只在首次插拔周期、无固化 switch.conf 时做一次；验证会临时恢复充电约 6 秒，
-	# 故放在 kick 判定之前、且已到高压档时，避免打断 9V 协商。
-	PTEMP=$TEMP
-	case "$PTEMP" in ''|*[!0-9]*) PTEMP=0 ;; esac
-	if [ "$RESTRICT_PROBE_DONE" != "1" ] && [ ! -f "$MODDIR/switch.conf" ] && [ "$VOLT" -ge 8000000 ] && [ "$PTEMP" -lt 380 ]; then
-		RESTRICT_PROBE_DONE=1
-		SCAN_FOUND_NODE=""; SCAN_FOUND_OFF=""; SCAN_FOUND_ON=""
-		probe_restrict_chg
-		if [ -n "$SCAN_FOUND_NODE" ]; then
-			SWITCH_NODE=$SCAN_FOUND_NODE
-			SWITCH_OFF=$SCAN_FOUND_OFF
-			SWITCH_ON=$SCAN_FOUND_ON
-			sw_node=$SCAN_FOUND_NODE; sw_off=$SCAN_FOUND_OFF; sw_on=$SCAN_FOUND_ON
-			echo "$(date '+%m-%d %H:%M:%S') profile: restrict_chg probe hit → switch=$SWITCH_NODE off=$SWITCH_OFF on=$SWITCH_ON temp=$(tnow)" >> $MODDIR/service.log
-			charge_stop
-		fi
-	fi
+	# v86：自动 probe 已废弃——9V 旁路态电池电流本就≈0，无法用电流差判定节点有效性
+	# （实测 1.17 旁路态写 mmi=1 后 cur 仅 3µA，写 restrict=1 仍 0）。真旁路能力由
+	# WebUI「旁路检测」通过临时压低电量阈值制造真实电流差来验证，命中后报告给出
+	# switch.conf 片段，用户粘贴即适配；默认节点本身已能提供真旁路行为。
 
 	# 9V 保持：电压掉回低压档，或电池持续放电（卡 suspend），都踢一次 9V
 	read CUR < $BAT_CUR_FILE 2>/dev/null
