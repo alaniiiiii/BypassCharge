@@ -177,6 +177,15 @@ emit_adapt()
 		echo "adapt_batt_temp=$B/temp"
 		echo "adapt_cpu_zone_types=${cpu:-none}"
 		echo "adapt_true_bypass_now=$tb"
+		# v85：有效节点给出可直接粘贴到 /data/adb/modules/panglu/switch.conf 的片段，
+		# 让"检测报告 → 适配机型"闭环，避免以后每机型改代码。
+		if [ "$res" = "FOUND_BYPASS" ] || [ "$res" = "FOUND_LIMIT" ]; then
+			echo "== switch.conf =="
+			echo "sw_node=$swpath"
+			echo "sw_off=$offv"
+			echo "sw_on=$onv"
+			echo "# 保存为 /data/adb/modules/panglu/switch.conf 后重启模块即生效"
+		fi
 	} >> "$OUT"
 }
 

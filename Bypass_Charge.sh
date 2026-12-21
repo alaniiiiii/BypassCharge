@@ -46,9 +46,13 @@ esac
 [ -f "$MODDIR/tools/scan_switch.sh" ] && . "$MODDIR/tools/scan_switch.sh"
 # 停充开关节点：默认家族节点；switch.conf 为扫描固化的有效节点（node/off/on），
 # 固化节点已消失（固件更新）则回退默认，由运行时确认逻辑重新扫描
-SWITCH_NODE=$MMI_CHG_FILE
-SWITCH_OFF=0
-SWITCH_ON=1
+# v85：device.conf（第44行先加载）可覆盖 SWITCH_NODE/OFF/ON——用 := 只在未设置时给默认值，
+# 修复此前"device.conf 手写节点被这里无条件覆盖、导致适配无法生效"的缺陷。
+: ${SWITCH_NODE:=$MMI_CHG_FILE}
+: ${SWITCH_OFF:=0}
+: ${SWITCH_ON:=1}
+# 若 device.conf 覆盖了 SWITCH_NODE，主充电开关 MMI_CHG_FILE 同步指向它，保证 charge_start/stop 一致
+MMI_CHG_FILE=$SWITCH_NODE
 if [ -f "$MODDIR/switch.conf" ]; then
 	sw_node=""; sw_off=""; sw_on=""
 	. "$MODDIR/switch.conf"
@@ -89,10 +93,11 @@ VOLT_NOW=/sys/class/power_supply/usb/voltage_now
 # v80：当前电池温度（0.1℃），日志统一带温度便于排查系统温控影响
 tnow() { cat /sys/class/power_supply/battery/temp 2>/dev/null; }
 BYPASS_STATE=""
-# v79：charge_kick 失败后的重试冷却（秒）。一次 kick 尝试约 15s（ON 等 12s + OFF 后补判 3s），
-# 20s = 尝试 15s + 间隔约 5s；再小就接近连续重试（下限约 15s）。
+# charge_kick 失败后的重试冷却（秒）。一次 kick 尝试：ON 等 12s + OFF 后补判 6s ≈ 18s。
+# v85：10s 冷却（此前 20s）——真机 1.17 卡 4.6V 时连续 3 次 fail 才升 9V，
+# 20s 冷却使总耗时过长；10s 让重试更紧凑，配合温度门禁（≥38℃跳过）与 OFF 补判 6s 防过频。
 # 允许 device.conf 覆盖（device.conf 先于此处加载，:= 只在未设置时赋默认值）
-: ${KICK_COOLDOWN:=20}
+: ${KICK_COOLDOWN:=10}
 KICK_LAST=0
 RENEG_LAST=0
 RENEG_FAIL=0
@@ -233,13 +238,12 @@ kick_handshake()
 	done
 	echo "$SWITCH_OFF" > $SWITCH_NODE
 	# v78：成功也记日志（此前只有失败日志，无法判断何时/几次才升上 9V）
-	# v81：OFF 后轮询最多 8s（原固定 sleep 3）。真机（1.17）日志：9V 常在写 SWITCH_OFF 后
-	# 4~5s 才升起（21:13:15 OFF → 21:13:20 升 9V），3s 窗口会漏判成功（无 OK 日志），
-	# 且 fail 后紧接着下一次 ON 可能打断升压。
+	# v81：OFF 后轮询等 9V 延迟建立（原固定 sleep 3 会漏判）。真机 9V 常在 OFF 后 4~5s 升起。
+	# v85：窗口 8s→6s（真机延迟多在 4~5s，6s 足够覆盖），配合 KICK_COOLDOWN 10s 缩短重试周期。
 	if [ "$w" -ge 12 ]; then
 		w2=0
 		KICKV2=0
-		while [ $w2 -lt 8 ]; do
+		while [ $w2 -lt 6 ]; do
 			sleep 1
 			read KICKV2 < $VOLT_NOW 2>/dev/null
 			case "$KICKV2" in ''|*[!0-9]*) KICKV2=0 ;; esac
@@ -249,7 +253,7 @@ kick_handshake()
 		if [ "$KICKV2" -ge 8000000 ]; then
 			echo "$(date '+%m-%d %H:%M:%S') kick: OK ${KICKV2}µV after OFF+$((w2+1))s（延迟建立）→ 旁路9V temp=$(tnow)" >> $MODDIR/service.log
 		else
-			echo "$(date '+%m-%d %H:%M:%S') kick: fail still ${KICKV}µV (ON 12s+OFF 8s), retry in ${KICK_COOLDOWN}s temp=$(tnow)" >> $MODDIR/service.log
+			echo "$(date '+%m-%d %H:%M:%S') kick: fail still ${KICKV}µV (ON 12s+OFF 6s), retry in ${KICK_COOLDOWN}s temp=$(tnow)" >> $MODDIR/service.log
 		fi
 	else
 		echo "$(date '+%m-%d %H:%M:%S') kick: OK ${KICKV}µV after $((w+1))s → 旁路9V temp=$(tnow)" >> $MODDIR/service.log
@@ -392,6 +396,25 @@ bypass_tick()
 	# 旁路态：先停充，再保证电压停在高压档
 	charge_stop
 	CHG_LOW_TICKS=0
+
+	# v85：9V 已建立（旁路态、电压≥8V）后再验证 restrict_chg，条件与真机成功验证一致。
+	# 只在首次插拔周期、无固化 switch.conf 时做一次；验证会临时恢复充电约 6 秒，
+	# 故放在 kick 判定之前、且已到高压档时，避免打断 9V 协商。
+	PTEMP=$TEMP
+	case "$PTEMP" in ''|*[!0-9]*) PTEMP=0 ;; esac
+	if [ "$RESTRICT_PROBE_DONE" != "1" ] && [ ! -f "$MODDIR/switch.conf" ] && [ "$VOLT" -ge 8000000 ] && [ "$PTEMP" -lt 380 ]; then
+		RESTRICT_PROBE_DONE=1
+		SCAN_FOUND_NODE=""; SCAN_FOUND_OFF=""; SCAN_FOUND_ON=""
+		probe_restrict_chg
+		if [ -n "$SCAN_FOUND_NODE" ]; then
+			SWITCH_NODE=$SCAN_FOUND_NODE
+			SWITCH_OFF=$SCAN_FOUND_OFF
+			SWITCH_ON=$SCAN_FOUND_ON
+			sw_node=$SCAN_FOUND_NODE; sw_off=$SCAN_FOUND_OFF; sw_on=$SCAN_FOUND_ON
+			echo "$(date '+%m-%d %H:%M:%S') profile: restrict_chg probe hit → switch=$SWITCH_NODE off=$SWITCH_OFF on=$SWITCH_ON temp=$(tnow)" >> $MODDIR/service.log
+			charge_stop
+		fi
+	fi
 
 	# 9V 保持：电压掉回低压档，或电池持续放电（卡 suspend），都踢一次 9V
 	read CUR < $BAT_CUR_FILE 2>/dev/null
@@ -651,23 +674,6 @@ while true; do
 		# 插上即跑一次合同看门狗：qcom_limit 家族若合同卡 5V，会直接 limit 跳变拉回高压档
 		pd_watchdog
 		echo "$SWITCH_ON" > $SWITCH_NODE
-		# v84：启动优先验证 restrict_chg 是否为真停充节点（真机已验证可真旁路）。
-		# 只在首次插拔周期、无固化 switch.conf 时做一次；验证会短暂写停充再恢复，
-		# 放在 9V 等待之前，避免打断高压档协商。命中则切换默认节点并固化。
-		if [ "$RESTRICT_PROBE_DONE" != "1" ] && [ ! -f "$MODDIR/switch.conf" ]; then
-			RESTRICT_PROBE_DONE=1
-			SCAN_FOUND_NODE=""; SCAN_FOUND_OFF=""; SCAN_FOUND_ON=""
-			probe_restrict_chg
-			if [ -n "$SCAN_FOUND_NODE" ]; then
-				SWITCH_NODE=$SCAN_FOUND_NODE
-				SWITCH_OFF=$SCAN_FOUND_OFF
-				SWITCH_ON=$SCAN_FOUND_ON
-				sw_node=$SCAN_FOUND_NODE; sw_off=$SCAN_FOUND_OFF; sw_on=$SCAN_FOUND_ON
-				echo "$(date '+%m-%d %H:%M:%S') profile: restrict_chg probe hit → switch=$SWITCH_NODE off=$SWITCH_OFF on=$SWITCH_ON temp=$(tnow)" >> $MODDIR/service.log
-				# 节点已切到 restrict_chg，重新写 ON 恢复充电后继续走 9V 协商
-				echo "$SWITCH_ON" > $SWITCH_NODE
-			fi
-		fi
 		# 非 qcom_limit 家族：给 PD 最多 12 秒自然升档（升不到 8V 直接进旁路，
 		# 由旁路态电压看门狗兜底）；qcom_limit 已由上面跳变修复，无需傻等
 		if [ "$RENEG_STYLE" != "qcom_limit" ] && can_9v; then
