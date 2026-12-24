@@ -58,6 +58,9 @@ if [ -f "$MODDIR/switch.conf" ]; then
 	. "$MODDIR/switch.conf"
 	if [ -n "$sw_node" ] && [ -w "$sw_node" ]; then
 		SWITCH_NODE=$sw_node
+		# v88：switch.conf 固化节点同步回 MMI_CHG_FILE，保证"无家族默认节点、仅靠
+		# 检测报告写入的 switch.conf 适配"的机型也能通过启动检查与 option=3 判定
+		MMI_CHG_FILE=$SWITCH_NODE
 		case "$sw_off" in ''|*[!0-9]*) sw_off=0 ;; esac
 		case "$sw_on" in ''|*[!0-9]*) sw_on=1 ;; esac
 		SWITCH_OFF=$sw_off
@@ -65,8 +68,9 @@ if [ -f "$MODDIR/switch.conf" ]; then
 	fi
 fi
 # PD 相关节点（device.conf 同名变量可覆盖）
-VOLT_MAX_LIMIT=$U_PS/voltage_max_limit
-VOLT_MAX=$U_PS/voltage_max
+# v88：改用 := 保留 device.conf 覆盖值（此前无条件赋值会盖掉自定义节点）
+: ${VOLT_MAX_LIMIT:=$U_PS/voltage_max_limit}
+: ${VOLT_MAX:=$U_PS/voltage_max}
 # 插电检测节点，任意一个为 1 即视为已插电
 PLUG_ONLINE_FILES="/sys/class/power_supply/usb/online /sys/class/power_supply/wireless/online /sys/class/power_supply/ac/online"
 is_plugged()
@@ -680,7 +684,9 @@ bypass_charge()
 }
 set_sys_def_scaling_governor
 check_bypass_charge_support
-[ -z "$MMI_CHG_FILE" ] && exit 1
+# v88：改为检查最终生效的停充节点 SWITCH_NODE（含 device.conf / switch.conf 覆盖），
+# 无家族默认节点但已通过配置提供有效节点的机型不再被误退出
+[ -z "$SWITCH_NODE" ] && exit 1
 # 扫描中断恢复保险（v72）：上次扫描被杀可能把被试节点留在停充值，启动时写回原值
 scan_recover
 echo "$(date '+%m-%d %H:%M:%S') profile: family=$PD_FAMILY reneg=$RENEG_STYLE pdv=${PDV_NODE:-none} limit_target=$VLIMIT_TARGET conf=$([ -f "$MODDIR/device.conf" ] && echo loaded || echo none) switch=$SWITCH_NODE off=$SWITCH_OFF on=$SWITCH_ON fixed=$([ -f "$MODDIR/switch.conf" ] && echo Y || echo N) temp=$(tnow)" >> $MODDIR/service.log
