@@ -98,6 +98,12 @@ BYPASS_STATE=""
 # 20s 冷却使总耗时过长；10s 让重试更紧凑，配合温度门禁（≥38℃跳过）与 OFF 补判 6s 防过频。
 # 允许 device.conf 覆盖（device.conf 先于此处加载，:= 只在未设置时赋默认值）
 : ${KICK_COOLDOWN:=10}
+# v87：电池温度滞回门禁（独立于系统温控，适配已去除 mi_thermald / 系统温控的机型）
+# 单位 0.1℃：≥THERMAL_STOP(43.0℃) 强制切旁路停充；≤THERMAL_RESUME(38.0℃) 解除；
+# 中间区间保持原状态（滞回防抖）。温度优先于电量区间控制。允许 device.conf 覆盖。
+: ${THERMAL_STOP:=430}
+: ${THERMAL_RESUME:=380}
+THERMAL_BLOCK=0
 KICK_LAST=0
 RENEG_LAST=0
 RENEG_FAIL=0
@@ -154,6 +160,8 @@ can_9v()
 # 插拔（外层循环 else 分支）后重置。
 reneg_pd()
 {
+	# v87：温控锁定时禁止重协商（reneg_pd 会写 SWITCH_ON 恢复充电，高温下会继续升温）
+	[ "$THERMAL_BLOCK" = "1" ] && return
 	[ "$RENEG_FAIL" -ge 3 ] && return
 	NOW=`date +%s`
 	case "$NOW" in ''|*[!0-9]*) NOW=0 ;; esac
@@ -355,6 +363,25 @@ bypass_tick()
 	[ "$HIGH" -gt 100 ] && HIGH=100
 	[ "$HIGH" -gt "$LOW" ] || HIGH=$(($LOW+5))
 
+	# v87：电池温度滞回门禁——独立于系统温控，温度优先于电量区间控制
+	# 每 tick 读实时温度（安全相关，不用 5-tick 缓存），响应延迟 ≤2 秒
+	# ≥THERMAL_STOP(430=43.0℃) 进入停充锁定；≤THERMAL_RESUME(380=38.0℃) 解除；
+	# 中间区间保持原 THERMAL_BLOCK 状态（滞回防抖），边沿触发写日志避免刷屏
+	read TTEMP < /sys/class/power_supply/battery/temp 2>/dev/null
+	case "$TTEMP" in ''|*[!0-9]*) TTEMP=0 ;; esac
+	TEMP=$TTEMP
+	if [ "$TTEMP" -ge "$THERMAL_STOP" ]; then
+		if [ "$THERMAL_BLOCK" != "1" ]; then
+			THERMAL_BLOCK=1
+			echo "$(date '+%m-%d %H:%M:%S') thermal: BLOCK ${TTEMP}≥${THERMAL_STOP} 强制停充切旁路 cap=$CAP temp=$(tnow)" >> $MODDIR/service.log
+		fi
+	elif [ "$TTEMP" -le "$THERMAL_RESUME" ]; then
+		if [ "$THERMAL_BLOCK" = "1" ]; then
+			THERMAL_BLOCK=0
+			echo "$(date '+%m-%d %H:%M:%S') thermal: UNBLOCK ${TTEMP}≤${THERMAL_RESUME} 解除温控，恢复电量区间控制 cap=$CAP temp=$(tnow)" >> $MODDIR/service.log
+		fi
+	fi
+
 	# 状态机（迟滞控制）：≤下限进入充电，充到 ≥上限切旁路，中间区间保持原状态
 	# 首次进入且电量低于上限时优先充电（充电态天然协商 9V）
 	if [ "$CAP" -le "$LOW" ]; then
@@ -363,6 +390,8 @@ bypass_tick()
 		BYPASS_STATE="bypass"
 	fi
 	[ -z "$BYPASS_STATE" ] && BYPASS_STATE="charge"
+	# v87：温控锁定优先于电量状态机——即使电量低于下限也强制停充（切旁路）
+	[ "$THERMAL_BLOCK" = "1" ] && BYPASS_STATE="bypass"
 
 	if [ "$BYPASS_STATE" == "charge" ]; then
 		# 9V 看门狗：充电态电压持续 30 秒低于 7.5V（SVOOC 未握手/掉档）→ 按画像策略拉回 9V
@@ -448,10 +477,12 @@ bypass_tick()
 	# v77：qcom_mmi 家族优先用 select_pdo 直选 9V 合同（真机验证旁路态有效且保持真旁路），
 	# 失败再回退原 kick_9v（limit 跳变/断充重握手）
 	KICKED=0
+	# v87：温控锁定时不做任何 kick（kick_9v 的 charge_kick/reneg_pd 会写 SWITCH_ON 恢复充电，
+	# 高温下会继续升温且无法降温）；pd_select_9v 只写 SWITCH_OFF 可安全保留以维持 9V 真旁路
 	if [ "$PD_FAMILY" = "qcom_mmi" ] && [ -n "$PD_SEL" ] && [ "$PD_9V_LOCKED" != "1" ]; then
 		pd_select_9v && KICKED=1
 	fi
-	if [ "$KICKED" != "1" ]; then
+	if [ "$KICKED" != "1" ] && [ "$THERMAL_BLOCK" != "1" ]; then
 		if [ "$DRAINKICK" == "1" ]; then
 			kick_9v
 			DRAIN_TICKS=0
@@ -657,9 +688,19 @@ while true; do
 	[ -f "$MODDIR/disable" ] && { charge_start; exit 0; }
 	sleep 1
 	if is_plugged; then
+		# v87：插电瞬间若电池已 ≥43℃，保持停充（不写 SWITCH_ON 恢复充电），
+		# 并置温控锁定，等冷却到 38℃ 再按电量区间恢复充电
+		read PTEMP < /sys/class/power_supply/battery/temp 2>/dev/null
+		case "$PTEMP" in ''|*[!0-9]*) PTEMP=0 ;; esac
+		if [ "$PTEMP" -ge "$THERMAL_STOP" ]; then
+			THERMAL_BLOCK=1
+			echo "$SWITCH_OFF" > $SWITCH_NODE
+			echo "$(date '+%m-%d %H:%M:%S') thermal: 插电即高温 ${PTEMP}≥${THERMAL_STOP}，保持停充 temp=$(tnow)" >> $MODDIR/service.log
+		else
+			echo "$SWITCH_ON" > $SWITCH_NODE
+		fi
 		# 插上即跑一次合同看门狗：qcom_limit 家族若合同卡 5V，会直接 limit 跳变拉回高压档
 		pd_watchdog
-		echo "$SWITCH_ON" > $SWITCH_NODE
 		# 非 qcom_limit 家族：给 PD 最多 12 秒自然升档（升不到 8V 直接进旁路，
 		# 由旁路态电压看门狗兜底）；qcom_limit 已由上面跳变修复，无需傻等
 		if [ "$RENEG_STYLE" != "qcom_limit" ] && can_9v; then
@@ -703,6 +744,8 @@ while true; do
 		SWITCH_SCAN_DONE=""
 		# v84：拔线后允许下次插线重新验证 restrict_chg
 		RESTRICT_PROBE_DONE=""
+		# v87：拔线后重置温控锁定，下次插电按实时温度重新判定
+		THERMAL_BLOCK=0
 		# 扫描中断恢复保险（v72）：把被试节点写回原值并清锁
 		scan_recover
 		# 固化节点已消失则清掉 switch.conf，下次插线由确认逻辑重新扫描

@@ -26,3 +26,9 @@
 # SWITCH_ON=1
 # 候选池覆盖（空格分隔节点路径，顺序即验证顺序）：
 # SWITCH_POOL="/sys/class/oplus_chg/battery/mmi_charging_enable /sys/class/power_supply/battery/charge_control_limit"
+#
+# 电池温控滞回（v87，单位 0.1℃，默认 43℃ 停充 / 38℃ 恢复；适配已去除系统温控的机型）：
+# 温度 ≥THERMAL_STOP 强制停充切旁路，≤THERMAL_RESUME 解除，中间区间保持原状态防抖。
+# 若需调整阈值，取消注释并修改（STOP 必须 > RESUME）：
+# THERMAL_STOP=430
+# THERMAL_RESUME=380
