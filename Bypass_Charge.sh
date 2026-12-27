@@ -103,14 +103,16 @@ BYPASS_STATE=""
 # 允许 device.conf 覆盖（device.conf 先于此处加载，:= 只在未设置时赋默认值）
 : ${KICK_COOLDOWN:=10}
 # v87：电池温度滞回门禁（独立于系统温控，适配已去除 mi_thermald / 系统温控的机型）
-# 单位 0.1℃：≥THERMAL_STOP(43.0℃) 强制切旁路停充；≤THERMAL_RESUME(33.0℃) 解除；
+# 单位 0.1℃：≥THERMAL_STOP(43.0℃) 强制切旁路停充；≤THERMAL_RESUME(35.0℃) 解除；
 # 中间区间保持原状态（滞回防抖）。温度优先于电量区间控制。允许 device.conf 覆盖。
-# v89：恢复阈值 38.0→33.0℃（扩大滞回至 10℃），让电池冷却更充分再恢复充电，减少 43/38 高频震荡；
-# 并修复 UNBLOCK 时未清空被温控强制写入的 BYPASS_STATE，导致电量落在 LOW~HIGH 中间区间时
-# 永久停在旁路的缺陷（实测 27℃/67% 仍不恢复充电）。
+# v89：恢复阈值 38.0→33.0℃（扩大滞回），并修复 UNBLOCK 时未清空 BYPASS_STATE 的缺陷；
+# v90：恢复阈值 33.0→35.0℃（33℃ 降温偏慢，缩短冷却等待；43℃ 停充不变，滞回 8℃）。
 : ${THERMAL_STOP:=430}
-: ${THERMAL_RESUME:=330}
+: ${THERMAL_RESUME:=350}
 THERMAL_BLOCK=0
+# v90：记录上次生效的电量阈值，检测 WebUI 实时改动后重判 BYPASS_STATE
+LAST_LOW=""
+LAST_HIGH=""
 KICK_LAST=0
 RENEG_LAST=0
 RENEG_FAIL=0
@@ -370,9 +372,21 @@ bypass_tick()
 	[ "$HIGH" -gt 100 ] && HIGH=100
 	[ "$HIGH" -gt "$LOW" ] || HIGH=$(($LOW+5))
 
+	# v90：检测 WebUI 实时修改电量阈值（setprop），立即清空 BYPASS_STATE 让状态机按新阈值重判。
+	# 此前迟滞状态机在 LOW~HIGH 中间区间沿用旧状态，导致"改了阈值不生效、必须重启"的长期缺陷。
+	# 首次进入（LAST_LOW 为空）只记录不刷日志；温控锁定在下方仍优先覆盖 BYPASS_STATE。
+	if [ "$LOW" != "$LAST_LOW" ] || [ "$HIGH" != "$LAST_HIGH" ]; then
+		BYPASS_STATE=""
+		if [ -n "$LAST_LOW" ]; then
+			echo "$(date '+%m-%d %H:%M:%S') cfg: 阈值变更 low=$LOW high=$HIGH cap=$CAP，重判旁路状态 temp=$(tnow)" >> $MODDIR/service.log
+		fi
+		LAST_LOW=$LOW
+		LAST_HIGH=$HIGH
+	fi
+
 	# v87：电池温度滞回门禁——独立于系统温控，温度优先于电量区间控制
 	# 每 tick 读实时温度（安全相关，不用 5-tick 缓存），响应延迟 ≤2 秒
-	# ≥THERMAL_STOP(430=43.0℃) 进入停充锁定；≤THERMAL_RESUME(330=33.0℃) 解除；
+	# ≥THERMAL_STOP(430=43.0℃) 进入停充锁定；≤THERMAL_RESUME(350=35.0℃) 解除；
 	# 中间区间保持原 THERMAL_BLOCK 状态（滞回防抖），边沿触发写日志避免刷屏
 	read TTEMP < /sys/class/power_supply/battery/temp 2>/dev/null
 	case "$TTEMP" in ''|*[!0-9]*) TTEMP=0 ;; esac
@@ -702,7 +716,7 @@ while true; do
 	sleep 1
 	if is_plugged; then
 		# v87：插电瞬间若电池已 ≥43℃，保持停充（不写 SWITCH_ON 恢复充电），
-		# 并置温控锁定，等冷却到 33℃ 再按电量区间恢复充电
+		# 并置温控锁定，等冷却到 35℃ 再按电量区间恢复充电
 		read PTEMP < /sys/class/power_supply/battery/temp 2>/dev/null
 		case "$PTEMP" in ''|*[!0-9]*) PTEMP=0 ;; esac
 		if [ "$PTEMP" -ge "$THERMAL_STOP" ]; then
