@@ -475,6 +475,8 @@ bypass_tick()
 					SWITCH_NODE=$SCAN_FOUND_NODE
 					SWITCH_OFF=$SCAN_FOUND_OFF
 					SWITCH_ON=$SCAN_FOUND_ON
+					# v91：运行时切换节点后同步暴露给 WebUI
+					setprop suto.bypass_switch_node "$SWITCH_NODE"
 				else
 					# 全池无效：本轮插拔周期内不再扫（10 分钟节流仍在），避免反复停充打扰
 					SWITCH_SCAN_DONE=1
@@ -711,6 +713,8 @@ check_bypass_charge_support
 # 扫描中断恢复保险（v72）：上次扫描被杀可能把被试节点留在停充值，启动时写回原值
 scan_recover
 echo "$(date '+%m-%d %H:%M:%S') profile: family=$PD_FAMILY reneg=$RENEG_STYLE pdv=${PDV_NODE:-none} limit_target=$VLIMIT_TARGET conf=$([ -f "$MODDIR/device.conf" ] && echo loaded || echo none) switch=$SWITCH_NODE off=$SWITCH_OFF on=$SWITCH_ON fixed=$([ -f "$MODDIR/switch.conf" ] && echo Y || echo N) temp=$(tnow)" >> $MODDIR/service.log
+# v91：暴露最终生效的旁路停充节点给 WebUI 显示（含 device.conf / switch.conf 覆盖）
+setprop suto.bypass_switch_node "$SWITCH_NODE"
 while true; do
 	[ -f "$MODDIR/disable" ] && { charge_start; exit 0; }
 	sleep 1

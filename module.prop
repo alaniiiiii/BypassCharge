@@ -1,6 +1,6 @@
 id=panglu
 name=旁路充电
-version=90
-versionCode=90
+version=91
+versionCode=91
 author=alanii
-description=多机型 9V 真旁路；电池温控滞回（43℃停充/35℃恢复，修复解除后不恢复充电）；电量阈值改后立即生效无需重启；检测报告可生成适配配置；kick 提速；WebUI 开关旁路/设置电量区间/显示电池温度（页面单文件内联，秒开）
+description=多机型 9V 真旁路；电池温控滞回（43℃停充/35℃恢复，修复解除后不恢复充电）；电量阈值改后立即生效无需重启；WebUI 显示当前旁路节点；检测报告可生成适配配置；kick 提速；WebUI 开关旁路/设置电量区间/显示电池温度（页面单文件内联，秒开）
