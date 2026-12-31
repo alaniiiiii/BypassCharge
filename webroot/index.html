@@ -145,6 +145,13 @@ pre{max-height:250px;overflow:auto;background:var(--bg);border-radius:10px;paddi
     </div>
     <div class="switch" id="sw"></div>
   </div>
+  <div class="cell">
+    <div>
+      <div class="k">CPU 锁最高频</div>
+      <div class="sub" id="perfSub">—</div>
+    </div>
+    <div class="switch" id="perfSw"></div>
+  </div>
 </div>
 
 <div class="card">
@@ -280,7 +287,7 @@ function run(cmd,ms){
     return execOnce(m,cmd,t);
   });
 }
-var PAGE_VER='91';
+var PAGE_VER='92';
 function plog(s){run('echo '+String(s).replace(/ /g,'_')+' >> /sdcard/Download/panglu_probe.log');}
 function setText(id,t){var e=$(id);if(e){e.textContent=t;}}
 window.onerror=function(m,src,line){plog('js_error_L'+(line||0)+'_'+String(m).replace(/ /g,'_'));};
@@ -405,7 +412,7 @@ run('cat /data/adb/modules/panglu/module.prop').then(function(t){
     e.textContent='v'+PAGE_VER;
   }
 });
-var BASE_CMD='F=/sys/class/oplus_chg/battery/mmi_charging_enable; G=/sys/class/oplus_chg/usb/fast_chg_type; M=oplus; if [ ! -f $F ]; then F=/sys/class/power_supply/battery/charging_enabled; G=/sys/class/power_supply/usb/quick_charge_type; M=pd; fi; U=/sys/class/power_supply/usb; B=/sys/class/power_supply/battery; ON=$(cat $U/online 2>/dev/null); V=$(cat $U/voltage_now 2>/dev/null); I=$(cat $U/input_current_now 2>/dev/null || cat $U/current_now 2>/dev/null); CE=$(cat $F 2>/dev/null); QC=$(cat $G 2>/dev/null); RT=$(cat $U/real_type 2>/dev/null); CAP=$(cat $B/capacity 2>/dev/null); BT=$(cat $B/temp 2>/dev/null); BI=$(cat $B/current_now 2>/dev/null); LOW=$(getprop suto.bypass_charge_battery_low); HIGH=$(getprop suto.bypass_charge_battery_high); BYP=$(getprop suto.bypass_charge); SW=$(getprop suto.bypass_switch_node); echo online=$ON; echo v=$V; echo i=$I; echo ce=$CE; echo qc=$QC; echo mode=$M; echo rt=$RT; echo cap=$CAP; echo btemp=$BT; echo bi=$BI; echo low=$LOW; echo high=$HIGH; echo bypass=$BYP; echo sw=$SW';
+var BASE_CMD='F=/sys/class/oplus_chg/battery/mmi_charging_enable; G=/sys/class/oplus_chg/usb/fast_chg_type; M=oplus; if [ ! -f $F ]; then F=/sys/class/power_supply/battery/charging_enabled; G=/sys/class/power_supply/usb/quick_charge_type; M=pd; fi; U=/sys/class/power_supply/usb; B=/sys/class/power_supply/battery; ON=$(cat $U/online 2>/dev/null); V=$(cat $U/voltage_now 2>/dev/null); I=$(cat $U/input_current_now 2>/dev/null || cat $U/current_now 2>/dev/null); CE=$(cat $F 2>/dev/null); QC=$(cat $G 2>/dev/null); RT=$(cat $U/real_type 2>/dev/null); CAP=$(cat $B/capacity 2>/dev/null); BT=$(cat $B/temp 2>/dev/null); BI=$(cat $B/current_now 2>/dev/null); LOW=$(getprop suto.bypass_charge_battery_low); HIGH=$(getprop suto.bypass_charge_battery_high); BYP=$(getprop suto.bypass_charge); SW=$(getprop suto.bypass_switch_node); PERF=$(getprop suto.powered_on_performance_enhancements); echo online=$ON; echo v=$V; echo i=$I; echo ce=$CE; echo qc=$QC; echo mode=$M; echo rt=$RT; echo cap=$CAP; echo btemp=$BT; echo bi=$BI; echo low=$LOW; echo high=$HIGH; echo bypass=$BYP; echo sw=$SW; echo perf=$PERF';
 var CT_ZONES=[];
 function buildCmd(){
   if(!CT_ZONES.length){return BASE_CMD;}
@@ -470,6 +477,10 @@ function tick(){
     var on=(D.bypass||'')==='Y';
     $('sw').className='switch'+(on?' on':'');
     $('swSub').textContent='需要充满电时关闭';
+    /* v92：插电 CPU 锁最高频开关（读写 system.prop 中 suto.powered_on_performance_enhancements） */
+    var perfOn=(D.perf||'')==='Y';
+    $('perfSw').className='switch'+(perfOn?' on':'');
+    $('perfSub').textContent=perfOn?'插电锁最高频 · 切换需拔插':'系统默认频率 · 切换需拔插';
     $('btnDetect').className='btn mini'+(ON===1?'':' off');
     $('detSub').textContent=ON===1?'必须插线；按提示拔插后自动完成检测+验证（电池≥38℃会暂停）':'未检测到充电线，必须插线后才能开始';
     if(document.activeElement!==$('high')&&D.high!==undefined){$('high').value=D.high;}
@@ -480,6 +491,13 @@ function cfg(k,v){return 'f=/data/adb/modules/panglu/settings.conf; touch $f; { 
 $('sw').onclick=function(){
   var nv=((D.bypass||'')==='Y')?'N':'Y';
   run(cfg('bypass_enabled',nv)+'; setprop suto.bypass_charge '+nv).then(function(){tick();});
+};
+/* v92：仅改 system.prop 的 Y/N + setprop，核心脚本零改动；
+   脚本在插电/拔线边沿读该 prop，故切换后需拔插一次生效 */
+$('perfSw').onclick=function(){
+  var nv=((D.perf||'')==='Y')?'N':'Y';
+  var cmd='f=/data/adb/modules/panglu/system.prop; grep -q "^suto.powered_on_performance_enhancements=" $f && sed -i "s/^suto.powered_on_performance_enhancements=.*/suto.powered_on_performance_enhancements='+nv+'/" $f || echo "suto.powered_on_performance_enhancements='+nv+'" >> $f; setprop suto.powered_on_performance_enhancements '+nv;
+  run(cmd).then(function(){tick();});
 };
 function applyThresholds(){
   var h=parseInt($('high').value),l=parseInt($('low').value);
